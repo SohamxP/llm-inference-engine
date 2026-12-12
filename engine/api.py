@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from threading import Event
@@ -19,7 +20,7 @@ class Generation(BaseModel):
     temperature: float = Field(default=0, ge=0, le=2)
 
 
-@dataclass
+@dataclass(eq=False)
 class Job:
     ids: list[int]
     options: Generation
@@ -32,7 +33,8 @@ class Scheduler:
     def __init__(self, model, tokenizer):
         self.model = model
         self.tokenizer = tokenizer
-        self.queue = asyncio.Queue(16)
+        self.waiting = OrderedDict()
+        self.ready = asyncio.Event()
         self.active = 0
 
     def submit(self, options):
@@ -41,11 +43,17 @@ class Scheduler:
         if not ids or len(ids) > self.model.config.n_positions - 128:
             raise HTTPException(422, "Prompt must contain 1 to 896 tokens")
         job = Job(ids, options)
-        try:
-            self.queue.put_nowait(job)
-        except asyncio.QueueFull:
+        if len(self.waiting) >= 16:
             raise HTTPException(503, "Generation queue full")
+        self.waiting[job] = None
+        self.ready.set()
         return job
+
+    def cancel(self, job):
+        job.cancelled.set()
+        self.waiting.pop(job, None)
+        if not self.waiting:
+            self.ready.clear()
 
     async def run(self):
         survivors = []
@@ -56,14 +64,13 @@ class Scheduler:
             if not jobs:
                 group = ContinuousBatch(self.model)
                 self.active = 0
-                first = await self.queue.get()
+                await self.ready.wait()
                 await asyncio.sleep(.005)
-                if not first.cancelled.is_set():
-                    jobs.append(first)
-            while len(jobs) < 4 and not self.queue.empty():
-                arrival = self.queue.get_nowait()
-                if not arrival.cancelled.is_set():
-                    jobs.append(arrival)
+            while len(jobs) < 4 and self.waiting:
+                arrival, _ = self.waiting.popitem(last=False)
+                jobs.append(arrival)
+            if not self.waiting:
+                self.ready.clear()
             if not jobs:
                 continue
             self.active = len(jobs)
@@ -114,12 +121,13 @@ app = FastAPI(lifespan=lifespan)
 @app.get("/health")
 async def health():
     scheduler = app.state.scheduler
-    return {"queued": scheduler.queue.qsize(), "active": scheduler.active}
+    return {"queued": len(scheduler.waiting), "active": scheduler.active}
 
 
 @app.post("/generate")
 async def generate(options: Generation, request: Request):
-    job = app.state.scheduler.submit(options)
+    scheduler = app.state.scheduler
+    job = scheduler.submit(options)
 
     async def events():
         try:
@@ -132,6 +140,6 @@ async def generate(options: Generation, request: Request):
                 if event.get("finish_reason") or "error" in event:
                     return
         finally:
-            job.cancelled.set()
+            scheduler.cancel(job)
 
     return StreamingResponse(events(), media_type="application/x-ndjson")

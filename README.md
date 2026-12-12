@@ -83,3 +83,17 @@ This burst favors early admission because one long request starts alongside thre
 docker build -t llm-inference-engine:local .
 docker run --rm -p 127.0.0.1:8000:8000 -v llm-models:/root/.cache/huggingface llm-inference-engine:local
 ```
+
+## Loopback HTTP measurements
+
+Run `python -m benchmarks.http` to start a temporary Uvicorn server on 127.0.0.1. The client uses a shared HTTP connection pool and the same event loop as the server. Each request uses the six-token baseline prompt and generates 32 tokens. The benchmark checks every stream against a single-request reference and discards one warm-up burst per size.
+
+| Concurrent requests | First token median / p95 ms | Last token median / p95 ms | Median aggregate tokens/s |
+|---:|---:|---:|---:|
+| 1 | 13 / 14 | 180 / 195 | 178 |
+| 4 | 19 / 20 | 208 / 223 | 613 |
+| 8 | 132 / 475 | 446 / 885 | 448 |
+
+These MPS results include HTTP, tokenization, queueing and streaming. The timer starts just before each POST and records when the client reads each complete JSON line. Latency pools individual requests from ten bursts per size, using nearest-rank p95. Throughput divides all generated tokens by the elapsed time for each burst. At eight simultaneous requests only four can run at once, so the median can fall between the first and second groups. The small sample and local connection limit how well these numbers predict remote performance.
+
+Run `RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q` for the full suite. The socket test pauses inference, fills all 16 waiting slots, checks HTTP 503 and closes a queued connection. Its replacement must be admitted before inference resumes. Waiting jobs leave the FIFO when the server detects a disconnect. Active jobs can finish the current model step before removal.
