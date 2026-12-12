@@ -27,3 +27,22 @@ def test_cache(model):
 def test_context(model):
     with pytest.raises(ValueError):
         next(steps(model, torch.ones(1, 16, dtype=torch.long), 1))
+
+
+def test_mixed_batch(model):
+    from engine.decode import batch
+
+    prompts = [[1, 4], [2, 6, 7, 3]]
+    limits = [3, 5]
+    rows = list(batch(model, prompts, limits, 0))
+    for i, prompt in enumerate(prompts):
+        expected = []
+        for token, _ in steps(model, torch.tensor([prompt]), limits[i], cached=False):
+            expected.append(token.item())
+            if token.item() == 0:
+                break
+        assert [t for row, t, _ in rows if row == i] == expected
+    eos = rows[0][1]
+    assert list(batch(model, prompts, limits, eos, cancelled=lambda i: i == 1)) == [(0, eos, "eos")]
+    sampled = list(batch(model, prompts, limits, 0, [0., .7]))
+    assert [r for r in sampled if r[0] == 0] == [r for r in rows if r[0] == 0]
