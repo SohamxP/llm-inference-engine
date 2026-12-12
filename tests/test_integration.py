@@ -33,3 +33,27 @@ def test_concurrent_generation():
                     break
             assert [event["token_id"] for event in events] == expected
             assert events[-1]["text"] == scheduler.tokenizer.decode(expected, skip_special_tokens=True)
+
+
+@pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
+def test_shared_prefix_across_requests():
+    import torch
+
+    with TestClient(app) as client:
+        scheduler = app.state.scheduler
+        for suffix in (" today", " tomorrow"):
+            prompt = "The future of artificial intelligence is" * 24 + suffix
+            response = client.post("/generate", json={"prompt": prompt, "max_new_tokens": 5})
+            response.raise_for_status()
+            events = [json.loads(line) for line in response.iter_lines()]
+            ids = torch.tensor([scheduler.tokenizer.encode(prompt)], device=scheduler.model.device)
+            expected = []
+            for token, _ in steps(scheduler.model, ids, 5, cached=False):
+                expected.append(token.item())
+                if token.item() == scheduler.tokenizer.eos_token_id:
+                    break
+            assert [event["token_id"] for event in events] == expected
+        stats = client.get("/cache").json()
+        assert stats["requests"] == 2 and stats["hits"] == 1
+        assert stats["reused_tokens"] == 128
+        assert 0 < stats["bytes"] <= stats["budget_bytes"]

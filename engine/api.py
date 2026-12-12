@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from engine.continuous import ContinuousBatch
 from engine.decode import load_model
+from engine.prefix import PrefixCache
 
 
 class Generation(BaseModel):
@@ -33,6 +35,7 @@ class Scheduler:
     def __init__(self, model, tokenizer):
         self.model = model
         self.tokenizer = tokenizer
+        self.prefixes = PrefixCache(budget=int(os.getenv("PREFIX_CACHE_MIB", "64")) * 1024**2)
         self.waiting = OrderedDict()
         self.ready = asyncio.Event()
         self.active = 0
@@ -62,7 +65,7 @@ class Scheduler:
             keep = [i for i, _ in survivors]
             jobs = [j for _, j in survivors]
             if not jobs:
-                group = ContinuousBatch(self.model)
+                group = ContinuousBatch(self.model, self.prefixes)
                 self.active = 0
                 await self.ready.wait()
                 await asyncio.sleep(.005)
@@ -122,6 +125,13 @@ app = FastAPI(lifespan=lifespan)
 async def health():
     scheduler = app.state.scheduler
     return {"queued": len(scheduler.waiting), "active": scheduler.active}
+
+
+@app.get("/cache")
+async def cache_stats():
+    cache = app.state.scheduler.prefixes
+    return {"requests": cache.requests, "hits": cache.hits, "reused_tokens": cache.reused,
+            "bytes": cache.bytes, "budget_bytes": cache.budget, "evictions": cache.evictions}
 
 
 @app.post("/generate")

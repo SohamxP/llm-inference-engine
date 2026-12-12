@@ -97,3 +97,24 @@ Run `python -m benchmarks.http` to start a temporary Uvicorn server on 127.0.0.1
 These MPS results include HTTP, tokenization, queueing and streaming. The timer starts just before each POST and records when the client reads each complete JSON line. Latency pools individual requests from ten bursts per size, using nearest-rank p95. Throughput divides all generated tokens by the elapsed time for each burst. At eight simultaneous requests only four can run at once, so the median can fall between the first and second groups. The small sample and local connection limit how well these numbers predict remote performance.
 
 Run `RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q` for the full suite. The socket test pauses inference, fills all 16 waiting slots, checks HTTP 503 and closes a queued connection. Its replacement must be admitted before inference resumes. Waiting jobs leave the FIFO when the server detects a disconnect. Active jobs can finish the current model step before removal.
+
+## Cross-request prefix caching
+
+The scheduler keeps a process-local LRU cache of prompt keys and values. Set `PREFIX_CACHE_MIB=0` before starting Uvicorn to disable storage. The default 64 MiB budget counts retained KV tensors only. Active batches, temporary copies, token IDs, Python metadata and allocator overhead use additional memory. The cache is shared across all clients and retains prompt token IDs until eviction or shutdown. Use this feature only within a trusted local environment.
+
+The engine stores one snapshot per eligible prompt, ending at the last complete 64-token block before the final input token. It searches for matching blocks from the start and evaluates the remaining suffix to get fresh logits. New arrivals share one suffix width. A long miss can reduce or eliminate reuse for other arrivals. Snapshots with overlapping prefixes may duplicate tensors.
+
+`GET /cache` reports prefill requests, hits that actually skipped work, total reused tokens, retained tensor bytes, budget bytes and evictions. Counters reset on restart.
+
+Run `python -m benchmarks.prefix` for single-request prefill timings. Each prompt has a repeated prefix plus one changing token. Disabled, empty and primed caches rotate order across three warm-ups and nine measured runs. All three must predict the same first token. Times include cache lookup, snapshot creation where applicable and copying the predicted ID to the host. They exclude tokenization, queueing and HTTP.
+
+| Device | Prefix tokens | Disabled ms | Cold miss ms | Warm hit ms |
+|---|---:|---:|---:|---:|
+| MPS | 64 | 7.58 | 7.67 | 5.35 |
+| MPS | 256 | 17.11 | 17.38 | 6.07 |
+| MPS | 768 | 42.51 | 43.23 | 6.94 |
+| CPU | 64 | 17.62 | 17.84 | 7.33 |
+| CPU | 256 | 37.18 | 37.17 | 7.07 |
+| CPU | 768 | 95.35 | 98.53 | 8.66 |
+
+These medians describe an intentionally high-reuse workload. A 768-token snapshot occupies 27 MiB. Benefits depend on how often similar prompts arrive before eviction.

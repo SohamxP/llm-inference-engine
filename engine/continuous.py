@@ -7,7 +7,8 @@ from engine.decode import select_token
 class ContinuousBatch:
     """Keep the last prediction outside the cache until the next decode step."""
 
-    def __init__(self, model):
+    def __init__(self, model, prefixes=None):
+        self.prefixes = prefixes
         self.model = model
         self.cache = None
         self.lengths = []
@@ -37,9 +38,13 @@ class ContinuousBatch:
             logits.append(output.logits[:, -1])
             caches.append(output.cache)
         if prompts:
-            width = max(map(len, prompts))
-            ids = torch.tensor([[0] * (width - len(p)) + p for p in prompts], device=device)
-            output = self._forward(ids, lengths[len(keep):], None)
+            width, cache = max(map(len, prompts)), None
+            if self.prefixes is not None:
+                width, cache = self.prefixes.prepare(prompts)
+            ids = torch.tensor([[0] * (width - len(p)) + p[-width:] for p in prompts], device=device)
+            output = self._forward(ids, lengths[len(keep):], cache)
+            if self.prefixes is not None:
+                self.prefixes.remember(prompts, output.cache)
             logits.append(output.logits[:, -1])
             caches.append(output.cache)
 

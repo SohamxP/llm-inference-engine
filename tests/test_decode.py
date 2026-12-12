@@ -67,3 +67,57 @@ def test_cache_survives_row_changes(model):
             expected, _ = next(steps(model, torch.tensor([history]), 1, cached=False))
             assert token == expected.item()
             history.append(token)
+
+
+def test_prefix_reuse(model):
+    from engine.continuous import ContinuousBatch
+    from engine.prefix import PrefixCache
+
+    prefixes = PrefixCache(block=2)
+    for prompts in (
+        [[1, 2, 3, 4, 5], [7, 8, 9]],
+        [[1, 2, 3, 4, 6], [7, 8, 3], [2]],
+        [[1, 2, 3, 4, 7, 8], [2, 3, 4]],
+        [[1, 2, 3, 4, 5]],
+    ):
+        cached = ContinuousBatch(model, prefixes)
+        plain = ContinuousBatch(model)
+        for i in range(3):
+            args = (list(range(len(prompts))) if i else [], [] if i else prompts, [0.] * len(prompts))
+            assert cached.advance(*args) == plain.advance(*args)
+            for a, b in zip(cached.cache.layers, plain.cache.layers):
+                for row, length in enumerate(cached.lengths):
+                    torch.testing.assert_close(a.keys[row, :, -length:], b.keys[row, :, -length:])
+                    torch.testing.assert_close(a.values[row, :, -length:], b.values[row, :, -length:])
+    assert prefixes.reused == 6 + 3 + 4
+
+
+def test_prefix_eviction(model):
+    from engine.continuous import ContinuousBatch
+    from engine.prefix import PrefixCache
+
+    size = 2 * 2 * 2 * 16 * 4  # positions, layers, K/V, embedding width, float32
+    prefixes = PrefixCache(budget=2*size, block=2)
+    for token in [1, 2, 1, 3]:
+        ContinuousBatch(model, prefixes).advance([], [[token]*3], [0.])
+    assert list(prefixes.entries) == [(1, 1), (3, 3)]
+    assert prefixes.evictions == 1
+    assert prefixes.bytes == 2*size
+    ContinuousBatch(model, prefixes).advance([], [[4]*7], [0.])
+    assert list(prefixes.entries) == [(1, 1), (3, 3)]
+
+
+def test_partial_prefix_with_active_decode(model):
+    from engine.continuous import ContinuousBatch
+    from engine.prefix import PrefixCache
+
+    prefixes = PrefixCache(block=2)
+    cached = ContinuousBatch(model, prefixes)
+    plain = ContinuousBatch(model)
+    for args in [
+        ([], [[1, 2, 3, 4, 5, 6, 7]], [0.]),
+        ([0], [[1, 2, 3, 4, 8, 9, 7]], [0., 0.]),
+        ([1], [], [0.]),
+    ]:
+        assert cached.advance(*args) == plain.advance(*args)
+    assert prefixes.reused == 4

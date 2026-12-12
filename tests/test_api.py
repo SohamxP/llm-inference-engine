@@ -87,3 +87,12 @@ def test_refill_and_cancel(monkeypatch):
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
     asyncio.run(check())
+
+
+def test_disable_prefix_storage(monkeypatch):
+    monkeypatch.setenv("PREFIX_CACHE_MIB", "0")
+    cache = api.Scheduler(None, None).prefixes
+    prompt = [1] * 200
+    assert cache.prepare([prompt]) == (200, None)
+    cache.remember([prompt], None)
+    assert not cache.entries and cache.bytes == 0
