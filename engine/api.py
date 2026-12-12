@@ -6,14 +6,17 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from threading import Event
+from time import perf_counter
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from engine.continuous import ContinuousBatch
 from engine.decode import load_model
 from engine.prefix import PrefixCache
+from engine.metrics import Metrics
 
 
 class Generation(BaseModel):
@@ -26,6 +29,8 @@ class Generation(BaseModel):
 class Job:
     ids: list[int]
     options: Generation
+    admitted: float = field(default_factory=perf_counter)
+    finished: bool = False
     generated: list[int] = field(default_factory=list)
     events: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(129))
     cancelled: Event = field(default_factory=Event)
@@ -39,6 +44,7 @@ class Scheduler:
         self.waiting = OrderedDict()
         self.ready = asyncio.Event()
         self.active = 0
+        self.metrics = Metrics(self)
 
     def submit(self, options):
         ids = self.tokenizer.encode(options.prompt)
@@ -47,12 +53,22 @@ class Scheduler:
             raise HTTPException(422, "Prompt must contain 1 to 896 tokens")
         job = Job(ids, options)
         if len(self.waiting) >= 16:
+            self.metrics.outcomes.labels("rejected").inc()
             raise HTTPException(503, "Generation queue full")
         self.waiting[job] = None
         self.ready.set()
         return job
 
+    def finish(self, job, outcome):
+        if job.finished:
+            return
+        job.finished = True
+        self.metrics.outcomes.labels(outcome).inc()
+        if outcome in ("eos", "length"):
+            self.metrics.duration.observe(perf_counter() - job.admitted)
+
     def cancel(self, job):
+        self.finish(job, "cancelled")
         job.cancelled.set()
         self.waiting.pop(job, None)
         if not self.waiting:
@@ -71,6 +87,7 @@ class Scheduler:
                 await asyncio.sleep(.005)
             while len(jobs) < 4 and self.waiting:
                 arrival, _ = self.waiting.popitem(last=False)
+                self.metrics.wait.observe(perf_counter() - arrival.admitted)
                 jobs.append(arrival)
             if not self.waiting:
                 self.ready.clear()
@@ -98,11 +115,17 @@ class Scheduler:
                     else:
                         survivors.append((i, job))
                     job.events.put_nowait(event)
+                    self.metrics.tokens.inc()
+                    if len(job.generated) == 1:
+                        self.metrics.first.observe(perf_counter() - job.admitted)
+                    if reason:
+                        self.finish(job, reason)
             except Exception:
                 logging.exception("Batch generation failed")
                 survivors = []
                 for job in jobs:
-                    if not job.cancelled.is_set():
+                    if not job.finished and not job.cancelled.is_set():
+                        self.finish(job, "error")
                         job.events.put_nowait({"error": "Generation failed"})
 
 
@@ -125,6 +148,12 @@ app = FastAPI(lifespan=lifespan)
 async def health():
     scheduler = app.state.scheduler
     return {"queued": len(scheduler.waiting), "active": scheduler.active}
+
+
+@app.get("/metrics", response_class=Response)
+async def metrics():
+    data = generate_latest(app.state.scheduler.metrics.registry)
+    return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST})
 
 
 @app.get("/cache")

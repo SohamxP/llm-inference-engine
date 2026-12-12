@@ -57,3 +57,7 @@ def test_shared_prefix_across_requests():
         assert stats["requests"] == 2 and stats["hits"] == 1
         assert stats["reused_tokens"] == 128
         assert 0 < stats["bytes"] <= stats["budget_bytes"]
+        metrics = client.get("/metrics").text
+        assert "llm_prefix_requests_total 2.0" in metrics
+        assert "llm_prefix_hits_total 1.0" in metrics
+        assert "llm_prefix_reused_tokens_total 128.0" in metrics

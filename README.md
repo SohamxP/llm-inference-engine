@@ -118,3 +118,20 @@ Run `python -m benchmarks.prefix` for single-request prefill timings. Each promp
 | CPU | 768 | 95.35 | 98.53 | 8.66 |
 
 These medians describe an intentionally high-reuse workload. A 768-token snapshot occupies 27 MiB. Benefits depend on how often similar prompts arrive before eviction.
+
+## Prometheus metrics
+
+With the API running, use `curl -s http://127.0.0.1:8000/metrics` to inspect a snapshot. For time series, run `prometheus --config.file=monitoring/prometheus.yml` on the same host if Prometheus is installed. The sample configuration scrapes every five seconds. Metrics reset on server restart. No prompt, output text, token IDs or client identifiers appear in labels.
+
+| Question | PromQL |
+|---|---|
+| How many tokens per second reach stream queues? | `rate(llm_generated_tokens_total[5m])` |
+| How many requests are waiting or active? | `llm_waiting + llm_active` |
+| What is p95 time to first token in seconds? | `histogram_quantile(0.95, rate(llm_first_token_seconds_bucket[5m]))` |
+| How often does the scheduler reject requests? | `rate(llm_requests_total{outcome="rejected"}[5m])` |
+| What fraction of prompt rows reuse cached tokens? | `rate(llm_prefix_hits_total[5m]) / rate(llm_prefix_requests_total[5m])` |
+| How much of the prefix budget is in use? | `llm_prefix_bytes / llm_prefix_budget_bytes` |
+
+Latency starts at scheduler admission after tokenization. Queue time ends at first batch selection. First-token time ends when the worker queues its first event. Completion time covers successful generations through their final queued event. These histograms exclude network delivery. Use the loopback benchmark for client latency. Ratios need a nonzero denominator.
+
+Each scheduler request has one terminal outcome. A full waiting queue counts as `rejected`. Disconnects before completion count as `cancelled`. Worker failures count as `error`. Successful generation ends with `length` or `eos`. Validation errors and connections rejected by Uvicorn never reach this counter.

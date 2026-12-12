@@ -48,16 +48,28 @@ def test_disconnect_releases_capacity(monkeypatch):
                     queued = [await open_stream(str(i)) for i in range(16)]
                     rejected = await client.post("/generate", json={"prompt": "overflow"})
                     assert rejected.status_code == 503
+                    metrics = (await client.get("/metrics")).text
+                    assert "llm_waiting 16.0" in metrics
+                    assert "llm_active 1.0" in metrics
+                    assert 'llm_requests_total{outcome="rejected"} 1.0' in metrics
                     await queued[0].aclose()
                     await wait_for_queue(15)
                     replacement = await open_stream("replacement")
                     await active.aclose()
                     await wait_for_queue(16)
+                    async with asyncio.timeout(3):
+                        while 'llm_requests_total{outcome="cancelled"} 2.0' not in (
+                            await client.get("/metrics")
+                        ).text:
+                            await asyncio.sleep(.01)
                     release.set()
                     await replacement.aread()
                     assert replacement.json()["finish_reason"] == "eos"
                     assert ["0"] not in [p for batch in calls for p in batch]
                     await wait_for_queue(0)
+                    metrics = (await client.get("/metrics")).text
+                    assert 'llm_requests_total{outcome="eos"} 16.0' in metrics
+                    assert "llm_generated_tokens_total 16.0" in metrics
                 finally:
                     release.set()
 

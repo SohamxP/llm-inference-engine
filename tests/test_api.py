@@ -55,6 +55,10 @@ def test_worker_recovers_after_failure(monkeypatch):
         assert client.post("/generate", json={"prompt": "x"}).json() == {"error": "Generation failed"}
         monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [0])
         assert client.post("/generate", json={"prompt": "x"}).json()["finish_reason"] == "eos"
+        metrics = client.get("/metrics").text
+        assert 'llm_requests_total{outcome="error"} 1.0' in metrics
+        assert 'llm_requests_total{outcome="eos"} 1.0' in metrics
+        assert "llm_completion_seconds_count 1.0" in metrics
 
 
 def test_refill_and_cancel(monkeypatch):
@@ -96,3 +100,36 @@ def test_disable_prefix_storage(monkeypatch):
     assert cache.prepare([prompt]) == (200, None)
     cache.remember([prompt], None)
     assert not cache.entries and cache.bytes == 0
+
+
+def test_metrics_lifetime_and_privacy(monkeypatch):
+    from types import SimpleNamespace
+
+    from prometheus_client.parser import text_string_to_metric_families
+
+    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "private output")
+    monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
+    monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [1])
+
+    def scrape(client):
+        response = client.get("/metrics")
+        assert response.headers["content-type"].startswith("text/plain")
+        assert "private" not in response.text
+        return {(s.name, tuple(s.labels.items())): s.value
+                for family in text_string_to_metric_families(response.text)
+                for s in family.samples}
+
+    with TestClient(api.app) as client:
+        client.post("/generate", json={"prompt": "private input", "max_new_tokens": 3}).raise_for_status()
+        samples = scrape(client)
+        assert samples["llm_generated_tokens_total", ()] == 3
+        assert samples["llm_requests_total", (("outcome", "length"),)] == 1
+        assert samples["llm_requests_total", (("outcome", "cancelled"),)] == 0
+        for phase in ("queue", "first_token", "completion"):
+            assert samples[f"llm_{phase}_seconds_count", ()] == 1
+        assert (0 < samples["llm_queue_seconds_sum", ()]
+                <= samples["llm_first_token_seconds_sum", ()]
+                <= samples["llm_completion_seconds_sum", ()])
+    with TestClient(api.app) as client:
+        assert scrape(client)["llm_generated_tokens_total", ()] == 0
