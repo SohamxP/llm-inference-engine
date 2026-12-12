@@ -70,7 +70,7 @@ def test_refill_and_cancel(monkeypatch):
         scheduler = api.Scheduler(model, tokenizer)
         calls = []
 
-        def advance(self, keep, prompts, temperatures):
+        def advance(self, keep, prompts, temperatures, generators):
             calls.append((keep, prompts))
             if len(calls) == 2:
                 long.cancelled.set()
@@ -166,3 +166,11 @@ def test_body_limit_before_tokenization(monkeypatch):
         assert not encoded
         assert client.post("/generate", content=body, headers=headers).status_code == 200
         assert encoded == [prompt]
+
+
+@pytest.mark.parametrize("seed", [-1, 2**32, True, 1.2, "42"])
+def test_invalid_seed(seed):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        api.Generation(prompt="test", temperature=.8, seed=seed)

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from threading import Event
 from time import perf_counter
 
+import torch
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -23,12 +24,14 @@ class Generation(BaseModel):
     prompt: str = Field(min_length=1, max_length=4096)
     max_new_tokens: int = Field(default=32, ge=1, le=128)
     temperature: float = Field(default=0, ge=0, le=2)
+    seed: int | None = Field(default=None, strict=True, ge=0, le=2**32 - 1)
 
 
 @dataclass(eq=False)
 class Job:
     ids: list[int]
     options: Generation
+    generator: torch.Generator | None = None
     admitted: float = field(default_factory=perf_counter)
     finished: bool = False
     generated: list[int] = field(default_factory=list)
@@ -56,6 +59,8 @@ class Scheduler:
         if len(self.waiting) >= 16:
             self.metrics.outcomes.labels("rejected").inc()
             raise HTTPException(503, "Generation queue full")
+        if options.seed is not None and options.temperature > 0:
+            job.generator = torch.Generator(device=self.model.device).manual_seed(options.seed)
         self.waiting[job] = None
         self.ready.set()
         return job
@@ -99,7 +104,7 @@ class Scheduler:
             try:
                 tokens = await asyncio.to_thread(
                     group.advance, keep, [j.ids for j in jobs[len(keep):]],
-                    [j.options.temperature for j in jobs],
+                    [j.options.temperature for j in jobs], [j.generator for j in jobs],
                 )
                 for i, (job, token) in enumerate(zip(jobs, tokens, strict=True)):
                     if job.cancelled.is_set():

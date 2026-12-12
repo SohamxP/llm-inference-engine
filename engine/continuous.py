@@ -13,7 +13,7 @@ class ContinuousBatch:
         self.lengths = []
 
     @torch.inference_mode()
-    def advance(self, keep, prompts, temperatures):
+    def advance(self, keep, prompts, temperatures, generators=None):
         """Decode surviving rows and prefill arrivals, in that order."""
         device = self.model.device
         lengths = [self.lengths[i] + 1 for i in keep]
@@ -49,7 +49,15 @@ class ContinuousBatch:
             merge(*caches, max(lengths))
         self.lengths = lengths
         temps = torch.tensor(temperatures, device=device)[:, None] if any(temperatures) else None
-        self.tokens = select_token(torch.cat(logits) if len(logits) > 1 else logits[0], temps)
+        scores = torch.cat(logits) if len(logits) > 1 else logits[0]
+        if generators and any(g is not None for g in generators):
+            # Each seeded request owns its RNG across row changes and batch refills.
+            self.tokens = torch.cat([
+                select_token(scores[i:i+1], temps[i:i+1] if temp else None, generator)
+                for i, (temp, generator) in enumerate(zip(temperatures, generators, strict=True))
+            ])
+        else:
+            self.tokens = select_token(scores, temps)
         return self.tokens.flatten().tolist()
 
     def _forward(self, ids, lengths, cache):

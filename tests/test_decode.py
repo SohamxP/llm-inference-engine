@@ -139,3 +139,26 @@ def test_contiguous_cache_selection_and_refill(model):
             assert original is actual
             torch.testing.assert_close(actual.keys[row, :, -len(history):], expected.keys[0])
             torch.testing.assert_close(actual.values[row, :, -len(history):], expected.values[0])
+
+
+def test_sampling_follows_request_across_batch_changes(model):
+    from engine.continuous import ContinuousBatch
+
+    def sample(seed, mixed):
+        rng = torch.Generator().manual_seed(seed)
+        group = ContinuousBatch(model)
+        prompt = [2, 4, 6]
+        if not mixed:
+            return [group.advance([0] if i else [], [] if i else [prompt], [.8], [rng])[0]
+                    for i in range(8)]
+        tokens = [group.advance([], [[1], prompt], [.5, .8], [None, rng])[1]]
+        tokens.append(group.advance([1], [[7, 8]], [.8, 0], [rng, None])[0])
+        for _ in range(6):
+            tokens.append(group.advance([0], [], [.8], [rng])[0])
+        return tokens
+
+    before = torch.random.get_rng_state()
+    first = sample(0, False)
+    assert torch.equal(before, torch.random.get_rng_state())
+    assert first == sample(0, True)
+    assert first != sample(1, False)

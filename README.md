@@ -25,6 +25,19 @@ curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
 
 Each newline-delimited JSON event includes a token ID. The last event gives the completion text without the prompt or special tokens and a finish reason of `length` or `eos`. Decoding the full completion preserves characters split across tokens. Check for an `error` event if generation fails after streaming begins. Zero temperature selects greedy decoding. Positive values up to 2 sample from scaled logits.
 
+### Replay a sampled completion
+
+Pass an integer `seed` from 0 through 4294967295 with a positive temperature. For example, run this command twice and compare the streamed token IDs.
+
+```sh
+curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
+  -d '{"prompt":"The future of artificial intelligence is","temperature":0.8,"seed":42,"max_new_tokens":16}'
+```
+
+Each seeded request owns a PyTorch random generator on the model device. It follows the request as rows enter and leave the batch. Other requests cannot consume its random draws. Omitting the seed or passing `null` uses the default generator. Temperature zero always uses greedy decoding.
+
+Replay is best effort. Keep the model, prompt, settings, device and library versions fixed. Numerical differences across batch shapes or hardware can change token probabilities and subsequent output. A batch containing seeded sampling selects tokens per row, which can add overhead. The model forward pass stays batched.
+
 ## Scheduling and limits
 
 One process loads one model. A FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. FastAPI caps request bodies at 64 KiB before JSON parsing. Larger bodies return HTTP 413, including chunked uploads. The byte count includes JSON escaping, whitespace and all fields.

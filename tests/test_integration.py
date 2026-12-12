@@ -85,3 +85,26 @@ def test_full_context_mixed_batch():
             actual.extend(group.advance([0], [], [0.]))
         ids = torch.tensor([prompts[1]], device=model.device)
         assert actual == [token.item() for token, _ in steps(model, ids, 128)]
+
+
+@pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
+def test_seeded_replay():
+    with TestClient(app) as client:
+        def sample(seed, temperature=.8, prompt="The future of artificial intelligence is"):
+            response = client.post("/generate", json={
+                "prompt": prompt, "max_new_tokens": 16, "temperature": temperature, "seed": seed,
+            })
+            response.raise_for_status()
+            events = [json.loads(line) for line in response.iter_lines()]
+            assert events[-1]["finish_reason"] in ("eos", "length")
+            return [event["token_id"] for event in events]
+
+        reference = sample(0)
+        with ThreadPoolExecutor(4) as pool:
+            requests = [pool.submit(sample, None, .7, "Hello"),
+                        pool.submit(sample, 0), pool.submit(sample, 2**32-1),
+                        pool.submit(sample, 0)]
+            other, a, b, c = [request.result() for request in requests]
+        assert other and reference == a == c
+        assert b != reference
+        assert sample(42, 0) == sample(None, 0)

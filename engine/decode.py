@@ -10,12 +10,13 @@ def load_model(device=None):
     return model, tokenizer
 
 
-def select_token(logits, temperatures):
+def select_token(logits, temperatures, generator=None):
     token = logits.argmax(-1, keepdim=True)
     if temperatures is None:
         return token
     probs = (logits / temperatures.clamp_min(1e-5)).softmax(-1)
-    return torch.where(temperatures > 0, torch.multinomial(probs, 1), token)
+    sampled = torch.multinomial(probs, 1, generator=generator)
+    return torch.where(temperatures > 0, sampled, token)
 
 
 def steps(model, ids, count, *, cached=True, mask=None, temperatures=None):

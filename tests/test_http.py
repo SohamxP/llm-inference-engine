@@ -20,7 +20,7 @@ def test_disconnect_releases_capacity(monkeypatch):
     entered = Event()
     calls = []
 
-    def advance(self, keep, prompts, temperatures):
+    def advance(self, keep, prompts, temperatures, generators):
         calls.append(prompts)
         entered.set()
         assert release.wait(10)
