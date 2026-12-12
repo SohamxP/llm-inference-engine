@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.pytest_cache/
+checkpoints/
+models/
+*.pt
+*.pth
+*.safetensors
+*.bin
+.cache/
