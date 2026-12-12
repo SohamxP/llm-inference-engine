@@ -5,12 +5,14 @@ import os
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from threading import Event
 from time import perf_counter
 
 import torch
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
@@ -152,6 +154,15 @@ MAX_BODY_BYTES = 64 * 1024
 app = FastAPI(lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
 
 
+@app.get("/engine")
+async def engine_info():
+    scheduler = app.state.scheduler
+    model = scheduler.model
+    return {"model": "DistilGPT2", "device": model.device.type.upper(),
+            "parameters": sum(p.numel() for p in model.parameters()),
+            "context": model.config.n_positions}
+
+
 @app.get("/health")
 async def health():
     scheduler = app.state.scheduler
@@ -172,17 +183,23 @@ async def cache_stats():
 
 
 @app.post("/generate")
-async def generate(options: Generation, request: Request):
+async def generate(options: Generation, request: Request, stream_text: bool = False):
     scheduler = app.state.scheduler
     job = scheduler.submit(options)
 
     async def events():
+        tokens = []
         try:
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(job.events.get(), timeout=.1)
                 except TimeoutError:
                     continue
+                if stream_text and "token_id" in event and not event["finish_reason"]:
+                    tokens.append(event["token_id"])
+                    # A byte-level token can end inside a Unicode character.
+                    text = scheduler.tokenizer.decode(tokens, skip_special_tokens=True)
+                    event["text"] = text.rstrip("\ufffd")
                 yield json.dumps(event) + "\n"
                 if event.get("finish_reason") or "error" in event:
                     return
@@ -190,3 +207,8 @@ async def generate(options: Generation, request: Request):
             scheduler.cancel(job)
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+frontend = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if (frontend / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=frontend, html=True), name="playground")

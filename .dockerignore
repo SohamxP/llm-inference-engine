@@ -2,3 +2,6 @@
 !requirements.txt
 !engine/
 engine/__pycache__/
+!frontend/
+frontend/node_modules/
+frontend/dist/

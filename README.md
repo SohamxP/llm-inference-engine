@@ -2,18 +2,30 @@
 
 Local DistilGPT2 text completion with PyTorch and FastAPI. Transformers supplies the tokenizer, weights, attention and KV tensors. The engine controls decoding, batching, admission and streaming. DistilGPT2 predicts continuations and can repeat itself.
 
+## Inference Lab
+
+The Vue 3 playground uses Frappe UI for buttons, dropdowns, badges and tooltips. FastAPI serves the built app at [localhost:8000](http://localhost:8000/) alongside [Swagger](http://localhost:8000/docs). Docker builds both automatically.
+
+- Choose a prompt example or write your own. Adjust the token limit, temperature and seed, then select **Generate** or press Cmd/Ctrl + Enter. **Stop** cancels a running stream.
+- Output timings measure the browser request through receipt of the token events. Token throughput includes prefill. History retains the last 50 successful runs in tab memory until refresh. Select one to restore it.
+- Metrics polls the active and waiting counts plus prefix cache counters every four seconds. The device label comes from `GET /engine`.
+
 ## Run locally
 
-Use Python 3.12. The first model load downloads weights from Hugging Face. Native macOS uses MPS when available, with CPU as the default on other hosts.
+Use Python 3.12 and Node.js 22.12 or newer. The first model load downloads weights from Hugging Face. Native macOS uses MPS when available, with CPU as the default on other hosts.
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
 python -m uvicorn engine.api:app --limit-concurrency 64
 ```
 
-In a second terminal, check readiness and stream a completion.
+Open [the playground](http://localhost:8000/). For frontend development, keep FastAPI on port 8000 and run `npm --prefix frontend run dev` in a second terminal. Vite proxies API calls to FastAPI. To run only the API, skip the npm commands.
+
+To check readiness and stream a completion from another terminal, run
 
 ```sh
 curl http://127.0.0.1:8000/health
@@ -21,7 +33,7 @@ curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
   -d '{"prompt":"The future of artificial intelligence is","max_new_tokens":32,"temperature":0}'
 ```
 
-Each newline-delimited JSON event includes a token ID. The last event gives the completion text without the prompt or special tokens and a finish reason of `length` or `eos`. Decoding the full completion preserves characters split across tokens. Check for an `error` event if generation fails after streaming begins. Zero temperature selects greedy decoding. Positive values up to 2 sample from scaled logits.
+Each newline-delimited JSON event includes a token ID. The playground requests `POST /generate?stream_text=true` for cumulative decoded text on each event. Replace the displayed text with each snapshot. The default API returns text only on the final event. The last event gives the completion text without the prompt or special tokens and a finish reason of `length` or `eos`. Decoding the full completion preserves characters split across tokens. Check for an `error` event if generation fails after streaming begins. Zero temperature selects greedy decoding. Positive values up to 2 sample from scaled logits.
 
 ## Verify the build
 

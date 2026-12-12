@@ -10,3 +10,5 @@ models/
 *.safetensors
 *.bin
 .cache/
+frontend/node_modules/
+frontend/dist/

@@ -174,3 +174,34 @@ def test_invalid_seed(seed):
 
     with pytest.raises(ValidationError):
         api.Generation(prompt="test", temperature=.8, seed=seed)
+
+
+def test_stream_text_opt_in(monkeypatch):
+    from types import SimpleNamespace
+
+    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    def decode(ids, **kwargs):
+        return ["a", "a\ufffd", "a🌍"][len(ids)-1]
+
+    tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=decode)
+    monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
+    monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [1])
+    with TestClient(api.app) as client:
+        body = {"prompt": "hi", "max_new_tokens": 3}
+        plain = client.post("/generate", json=body)
+        assert "text" not in json.loads(next(plain.iter_lines()))
+        stream = client.post("/generate?stream_text=true", json=body)
+        assert [json.loads(line)["text"] for line in stream.iter_lines()] == ["a", "a", "a🌍"]
+
+
+@pytest.mark.skipif(not (api.frontend / "index.html").exists(), reason="requires built Vue app")
+def test_playground_assets(monkeypatch):
+    import re
+
+    monkeypatch.setattr(api, "load_model", lambda: (None, None))
+    with TestClient(api.app) as client:
+        page = client.get("/")
+        assert page.status_code == 200 and "Inference Lab" in page.text
+        scripts = re.findall(r'src="(/assets/[^"]+\.js)"', page.text)
+        assert scripts and all(client.get(path).status_code == 200 for path in scripts)
+        assert client.get("/docs").status_code == 200
