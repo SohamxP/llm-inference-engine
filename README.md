@@ -1,0 +1,72 @@
+# LLM inference engine
+
+Local DistilGPT2 text completion with PyTorch and FastAPI. Transformers supplies the tokenizer, weights, attention and KV tensors. The engine controls decoding, batching, admission and streaming. DistilGPT2 predicts continuations and can repeat itself.
+
+## Run locally
+
+Use Python 3.12. The first model load downloads weights from Hugging Face. Native macOS uses MPS when available, with CPU as the default on other hosts.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+RUN_MODEL_TESTS=1 python -m pytest -q
+python -m uvicorn engine.api:app --limit-concurrency 64
+```
+
+The default suite uses a randomly initialized tiny GPT-2 and simulated requests. The optional test checks four simultaneous API requests against independent uncached DistilGPT2 predictions.
+
+```sh
+curl http://127.0.0.1:8000/health
+curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
+  -d '{"prompt":"The future of artificial intelligence is","max_new_tokens":32,"temperature":0}'
+```
+
+Each newline-delimited JSON event includes a token ID. The last event gives the completion text without the prompt or special tokens and a finish reason of `length` or `eos`. Decoding the full completion preserves characters split across tokens. Check for an `error` event if generation fails after streaming begins. Zero temperature selects greedy decoding. Positive values up to 2 sample from scaled logits.
+
+## Scheduling and limits
+
+One process loads one model. A FIFO queue holds 16 waiting requests. A worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. A full queue returns HTTP 503. Invalid inputs return 422. Prompts allow 1–4096 characters and at most 896 tokens, leaving 128 positions for the longest possible generation in any batch. Generation allows 1–128 tokens.
+
+Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. Finished and disconnected rows stop receiving events but still occupy batch slots until the group finishes. Slow requests can delay the next group. This local server has no authentication or public-facing request body protection.
+
+## Reproduce measurements
+
+```sh
+python learning/07_pretrained_inference.py
+python -m benchmarks.cache --device mps --runs 10
+python -m benchmarks.cache --device cpu --runs 3
+python -m benchmarks.batch
+```
+
+Apple M4 MacBook Air, float32 DistilGPT2, 81,912,576 parameters (312.47 MiB of weights). The original six-token baseline generated 32 tokens beginning with “ not yet clear.” followed by newlines. One MPS run measured 8.34 ms to first token, 469 ms total and 68.25 tokens/s.
+
+The paired benchmark repeats the six-token prompt 1, 8 or 32 times, warms each mode with four tokens, alternates order and verifies all 32 output IDs. MPS synchronizes at timing boundaries. Times exclude loading, tokenization and HTTP. Throughput includes prefill. Decode time averages the remaining 31 steps. Values are medians except the nearest-rank p95, which is the sample maximum for ten runs.
+
+| MPS prompt tokens | Cache | First token ms | Decode ms/token | Total ms | p95 total ms | Tokens/s |
+|---:|:---|---:|---:|---:|---:|---:|
+| 6 | off | 6.71 | 10.24 | 324.32 | 536.20 | 98.68 |
+| 6 | on | 7.30 | 4.41 | 144.44 | 159.45 | 221.56 |
+| 48 | off | 12.27 | 12.61 | 403.04 | 1422.75 | 79.40 |
+| 48 | on | 11.78 | 4.64 | 155.98 | 171.66 | 205.17 |
+| 192 | off | 20.54 | 22.90 | 730.40 | 1291.62 | 43.81 |
+| 192 | on | 20.58 | 4.47 | 159.26 | 216.36 | 200.93 |
+
+For 192 input tokens, CPU median total time fell from 1199 to 224 ms in three runs. The last cache contains 223 positions because the final prediction has yet to be fed back. Each of six layers stores keys and values shaped (1, 12, 223, 64), totaling 8,220,672 bytes. MPS allocation readings are snapshots after runs. Neither these readings nor weight or KV sizes measure peak memory.
+
+The batch benchmark times four simultaneous requests with 6, 12, 24 and 48 input tokens and up to 32 generated tokens each. It checks token equality against serial cached decoding and alternates six runs per mode after warm-up. Completion time includes waiting behind earlier requests. These are local generation measurements without HTTP or scheduler overhead.
+
+| Device | Batch size | Median aggregate tokens/s | Median completion ms |
+|:---|---:|---:|---:|
+| MPS | 1 | 201 | 392 |
+| MPS | 4 | 603 | 212 |
+| CPU | 1 | 167 | 486 |
+| CPU | 4 | 376 | 340 |
+
+## Docker on CPU
+
+```sh
+docker build -t llm-inference-engine:local .
+docker run --rm -p 127.0.0.1:8000:8000 -v llm-models:/root/.cache/huggingface llm-inference-engine:local
+```
