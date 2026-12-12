@@ -46,3 +46,24 @@ def test_mixed_batch(model):
     assert list(batch(model, prompts, limits, eos, cancelled=lambda i: i == 1)) == [(0, eos, "eos")]
     sampled = list(batch(model, prompts, limits, 0, [0., .7]))
     assert [r for r in sampled if r[0] == 0] == [r for r in rows if r[0] == 0]
+
+
+def test_cache_survives_row_changes(model):
+    from engine.continuous import ContinuousBatch
+
+    group = ContinuousBatch(model)
+    histories = []
+    for keep, arrivals in [
+        ([], [[2] * 14, [1]]),
+        ([0, 1], [[3, 4]]),
+        ([1, 2], [[5] * 10]),
+        ([2, 0], [[4]]),
+        ([1, 2], []),
+    ]:
+        histories = [histories[i] for i in keep] + arrivals
+        actual = group.advance(keep, arrivals, [0.] * len(histories))
+        assert group.cache.layers[0].keys.shape[2] == max(map(len, histories))
+        for history, token in zip(histories, actual, strict=True):
+            expected, _ = next(steps(model, torch.tensor([history]), 1, cached=False))
+            assert token == expected.item()
+            history.append(token)

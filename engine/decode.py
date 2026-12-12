@@ -10,6 +10,14 @@ def load_model(device=None):
     return model, tokenizer
 
 
+def select_token(logits, temperatures):
+    token = logits.argmax(-1, keepdim=True)
+    if temperatures is None:
+        return token
+    probs = (logits / temperatures.clamp_min(1e-5)).softmax(-1)
+    return torch.where(temperatures > 0, torch.multinomial(probs, 1), token)
+
+
 def steps(model, ids, count, *, cached=True, mask=None, temperatures=None):
     """Yield next token IDs and the cache after processing the input prefix."""
     if count < 1 or not ids.size(1) or ids.size(1) + count > model.config.n_positions:
@@ -23,10 +31,7 @@ def steps(model, ids, count, *, cached=True, mask=None, temperatures=None):
             output = model(input_ids=ids, use_cache=cached, cache=cache,
                            attention_mask=mask, position_ids=positions)
             logits = output.logits[:, -1]
-            token = logits.argmax(-1, keepdim=True)
-            if temperatures is not None:
-                probs = (logits / temperatures.clamp_min(1e-5)).softmax(-1)
-                token = torch.where(temperatures > 0, torch.multinomial(probs, 1), token)
+            token = select_token(logits, temperatures)
             if mask is not None:
                 mask = torch.cat((mask, torch.ones_like(token)), dim=1)
             cache = output.cache

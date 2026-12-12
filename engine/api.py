@@ -9,7 +9,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from engine.decode import batch, load_model
+from engine.continuous import ContinuousBatch
+from engine.decode import load_model
 
 
 class Generation(BaseModel):
@@ -22,6 +23,7 @@ class Generation(BaseModel):
 class Job:
     ids: list[int]
     options: Generation
+    generated: list[int] = field(default_factory=list)
     events: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(129))
     cancelled: Event = field(default_factory=Event)
 
@@ -31,7 +33,7 @@ class Scheduler:
         self.model = model
         self.tokenizer = tokenizer
         self.queue = asyncio.Queue(16)
-        self.loop = asyncio.get_running_loop()
+        self.active = 0
 
     def submit(self, options):
         ids = self.tokenizer.encode(options.prompt)
@@ -46,34 +48,52 @@ class Scheduler:
         return job
 
     async def run(self):
+        survivors = []
         while True:
-            jobs = [await self.queue.get()]
-            await asyncio.sleep(.005)
+            survivors = [(i, j) for i, j in survivors if not j.cancelled.is_set()]
+            keep = [i for i, _ in survivors]
+            jobs = [j for _, j in survivors]
+            if not jobs:
+                group = ContinuousBatch(self.model)
+                self.active = 0
+                first = await self.queue.get()
+                await asyncio.sleep(.005)
+                if not first.cancelled.is_set():
+                    jobs.append(first)
             while len(jobs) < 4 and not self.queue.empty():
-                jobs.append(self.queue.get_nowait())
-            await asyncio.to_thread(self.generate, jobs)
-
-    def generate(self, jobs):
-        generated = [[] for _ in jobs]
-        finished = set()
-        try:
-            stream = batch(self.model, [j.ids for j in jobs],
-                           [j.options.max_new_tokens for j in jobs],
-                           self.tokenizer.eos_token_id,
-                           [j.options.temperature for j in jobs],
-                           lambda i: jobs[i].cancelled.is_set())
-            for i, token, reason in stream:
-                generated[i].append(token)
-                event = {"token_id": token, "finish_reason": reason}
-                if reason:
-                    event["text"] = self.tokenizer.decode(generated[i], skip_special_tokens=True)
-                    finished.add(i)
-                self.loop.call_soon_threadsafe(jobs[i].events.put_nowait, event)
-        except Exception:
-            logging.exception("Batch generation failed")
-            for i, job in enumerate(jobs):
-                if i not in finished:
-                    self.loop.call_soon_threadsafe(job.events.put_nowait, {"error": "Generation failed"})
+                arrival = self.queue.get_nowait()
+                if not arrival.cancelled.is_set():
+                    jobs.append(arrival)
+            if not jobs:
+                continue
+            self.active = len(jobs)
+            survivors = []
+            try:
+                tokens = await asyncio.to_thread(
+                    group.advance, keep, [j.ids for j in jobs[len(keep):]],
+                    [j.options.temperature for j in jobs],
+                )
+                for i, (job, token) in enumerate(zip(jobs, tokens, strict=True)):
+                    if job.cancelled.is_set():
+                        continue
+                    job.generated.append(token)
+                    reason = None
+                    if token == self.tokenizer.eos_token_id:
+                        reason = "eos"
+                    elif len(job.generated) == job.options.max_new_tokens:
+                        reason = "length"
+                    event = {"token_id": token, "finish_reason": reason}
+                    if reason:
+                        event["text"] = self.tokenizer.decode(job.generated, skip_special_tokens=True)
+                    else:
+                        survivors.append((i, job))
+                    job.events.put_nowait(event)
+            except Exception:
+                logging.exception("Batch generation failed")
+                survivors = []
+                for job in jobs:
+                    if not job.cancelled.is_set():
+                        job.events.put_nowait({"error": "Generation failed"})
 
 
 @asynccontextmanager
@@ -93,7 +113,8 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get("/health")
 async def health():
-    return {"queued": app.state.scheduler.queue.qsize()}
+    scheduler = app.state.scheduler
+    return {"queued": scheduler.queue.qsize(), "active": scheduler.active}
 
 
 @app.post("/generate")

@@ -27,9 +27,9 @@ Each newline-delimited JSON event includes a token ID. The last event gives the 
 
 ## Scheduling and limits
 
-One process loads one model. A FIFO queue holds 16 waiting requests. A worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. A full queue returns HTTP 503. Invalid inputs return 422. Prompts allow 1–4096 characters and at most 896 tokens, leaving 128 positions for the longest possible generation in any batch. Generation allows 1–128 tokens.
+One process loads one model. A FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. Invalid inputs return 422. Prompts allow 1–4096 characters and at most 896 tokens, leaving 128 positions for the longest possible generation in any batch. Generation allows 1–128 tokens.
 
-Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. Finished and disconnected rows stop receiving events but still occupy batch slots until the group finishes. Slow requests can delay the next group. This local server has no authentication or public-facing request body protection.
+Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. This local server has no authentication or public-facing request body protection.
 
 ## Reproduce measurements
 
@@ -63,6 +63,19 @@ The batch benchmark times four simultaneous requests with 6, 12, 24 and 48 input
 | MPS | 4 | 603 | 212 |
 | CPU | 1 | 167 | 486 |
 | CPU | 4 | 376 | 340 |
+
+### Continuous batching
+
+Run `python -m benchmarks.continuous` to compare refilling slots after each token with waiting for all four requests to finish. Both policies use the same decoder and remove finished rows. Eight requests arrive together with output limits of 64, 4, 8, 12, 4, 8, 12 and 4 tokens. Each policy runs once for warm-up and six times in alternating order. All token IDs must match independent greedy decoding.
+
+| Device | Refill slots | Median request completion ms | Median time for all eight ms |
+|:---|:---|---:|---:|
+| MPS | No | 371 | 441 |
+| MPS | Yes | 134 | 388 |
+| CPU | No | 481 | 596 |
+| CPU | Yes | 203 | 553 |
+
+This burst favors early admission because one long request starts alongside three short ones. Timings exclude HTTP, tokenization and the initial 5 ms wait. The earlier batch-size comparison uses the fixed batch decoder in `engine/decode.py`.
 
 ## Docker on CPU
 

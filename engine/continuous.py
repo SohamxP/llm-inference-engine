@@ -1,0 +1,69 @@
+import torch
+from transformers import DynamicCache
+
+from engine.decode import select_token
+
+
+class ContinuousBatch:
+    """Keep the last prediction outside the cache until the next decode step."""
+
+    def __init__(self, model):
+        self.model = model
+        self.cache = None
+        self.lengths = []
+
+    @torch.inference_mode()
+    def advance(self, keep, prompts, temperatures):
+        """Decode surviving rows and prefill arrivals, in that order."""
+        device = self.model.device
+        lengths = [self.lengths[i] + 1 for i in keep]
+        lengths.extend(map(len, prompts))
+        if not lengths or max(lengths) > self.model.config.n_positions:
+            raise ValueError("Invalid active context")
+        logits = []
+        caches = []
+        if keep:
+            ids = self.tokens
+            if keep != list(range(len(self.lengths))):
+                indices = torch.tensor(keep, device=device)
+                ids = ids.index_select(0, indices)
+                # Remove common left padding when the longest row leaves.
+                width = max(lengths[:len(keep)]) - 1
+                self.cache = DynamicCache(
+                    tuple(t[:, :, -width:].index_select(0, indices) for t in (layer.keys, layer.values))
+                    for layer in self.cache.layers
+                )
+            output = self._forward(ids, lengths[:len(keep)], self.cache)
+            logits.append(output.logits[:, -1])
+            caches.append(output.cache)
+        if prompts:
+            width = max(map(len, prompts))
+            ids = torch.tensor([[0] * (width - len(p)) + p for p in prompts], device=device)
+            output = self._forward(ids, lengths[len(keep):], None)
+            logits.append(output.logits[:, -1])
+            caches.append(output.cache)
+
+        self.cache = caches[0] if len(caches) == 1 else merge(*caches, max(lengths))
+        self.lengths = lengths
+        temps = torch.tensor(temperatures, device=device)[:, None] if any(temperatures) else None
+        self.tokens = select_token(torch.cat(logits) if len(logits) > 1 else logits[0], temps)
+        return self.tokens.flatten().tolist()
+
+    def _forward(self, ids, lengths, cache):
+        width = max(lengths)
+        offsets = torch.tensor(lengths, device=ids.device)[:, None] - width
+        positions = offsets + torch.arange(width, device=ids.device)
+        return self.model(input_ids=ids, attention_mask=(positions >= 0).long(),
+                          position_ids=positions[:, -ids.size(1):].clamp_min(0),
+                          cache=cache, use_cache=True, logits_to_keep=1)
+
+
+def merge(old, new, width):
+    def pad(tensor):
+        extra = width - tensor.size(2)
+        return torch.nn.functional.pad(tensor, (0, 0, extra, 0)) if extra else tensor
+
+    return DynamicCache(
+        (torch.cat((pad(a.keys), pad(b.keys))), torch.cat((pad(a.values), pad(b.values))))
+        for a, b in zip(old.layers, new.layers, strict=True)
+    )

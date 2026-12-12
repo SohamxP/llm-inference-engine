@@ -28,9 +28,10 @@ def test_stream(monkeypatch):
     model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda ids, **kw: "ok")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
-    monkeypatch.setattr(api, "batch", lambda *args: iter([(0, 1, None), (0, 2, "length")]))
+    tokens = iter([1, 2])
+    monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [next(tokens)])
     with TestClient(api.app) as client:
-        assert client.get("/health").json() == {"queued": 0}
+        assert client.get("/health").json() == {"queued": 0, "active": 0}
         for prompt in ("", "x"*897):
             assert client.post("/generate", json={"prompt": prompt}).status_code == 422
         response = client.post("/generate", json={"prompt": "hi", "max_new_tokens": 2})
@@ -49,8 +50,40 @@ def test_worker_recovers_after_failure(monkeypatch):
     def fail(*args):
         raise RuntimeError("test failure")
 
-    monkeypatch.setattr(api, "batch", fail)
+    monkeypatch.setattr(api.ContinuousBatch, "advance", fail)
     with TestClient(api.app) as client:
         assert client.post("/generate", json={"prompt": "x"}).json() == {"error": "Generation failed"}
-        monkeypatch.setattr(api, "batch", lambda *args: [(0, 0, "eos")])
+        monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [0])
         assert client.post("/generate", json={"prompt": "x"}).json()["finish_reason"] == "eos"
+
+
+def test_refill_and_cancel(monkeypatch):
+    from types import SimpleNamespace
+
+    async def check():
+        model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+        tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
+        scheduler = api.Scheduler(model, tokenizer)
+        calls = []
+
+        def advance(self, keep, prompts, temperatures):
+            calls.append((keep, prompts))
+            if len(calls) == 2:
+                long.cancelled.set()
+            return [1] * len(temperatures)
+
+        monkeypatch.setattr(api.ContinuousBatch, "advance", advance)
+        long = scheduler.submit(api.Generation(prompt="a", max_new_tokens=10))
+        for c in "bcd":
+            scheduler.submit(api.Generation(prompt=c, max_new_tokens=1))
+        last = scheduler.submit(api.Generation(prompt="e", max_new_tokens=2))
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            await asyncio.wait_for(last.events.get(), 2)
+            assert (await asyncio.wait_for(last.events.get(), 2))["finish_reason"] == "length"
+            assert calls[1:] == [([0], [["e"]]), ([1], [])]
+            assert long.events.qsize() == 1
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(check())
