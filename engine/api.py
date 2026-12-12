@@ -48,9 +48,10 @@ class Scheduler:
 
     def submit(self, options):
         ids = self.tokenizer.encode(options.prompt)
-        # Reserve space for the longest possible decode in a padded batch.
-        if not ids or len(ids) > self.model.config.n_positions - 128:
-            raise HTTPException(422, "Prompt must contain 1 to 896 tokens")
+        # Continuous batching trims shared padding as longer rows finish.
+        available = self.model.config.n_positions - options.max_new_tokens
+        if not ids or len(ids) > available:
+            raise HTTPException(422, f"Prompt must contain 1 to {available} tokens for this output limit")
         job = Job(ids, options)
         if len(self.waiting) >= 16:
             self.metrics.outcomes.labels("rejected").inc()
@@ -141,7 +142,9 @@ async def lifespan(app):
         await asyncio.gather(worker, return_exceptions=True)
 
 
-app = FastAPI(lifespan=lifespan)
+# Allow 4096 JSON-escaped supplementary characters plus request fields.
+MAX_BODY_BYTES = 64 * 1024
+app = FastAPI(lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
 
 
 @app.get("/health")

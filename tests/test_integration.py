@@ -61,3 +61,27 @@ def test_shared_prefix_across_requests():
         assert "llm_prefix_requests_total 2.0" in metrics
         assert "llm_prefix_hits_total 1.0" in metrics
         assert "llm_prefix_reused_tokens_total 128.0" in metrics
+
+
+@pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
+def test_full_context_mixed_batch():
+    import torch
+
+    from engine.continuous import ContinuousBatch
+
+    with TestClient(app) as client:
+        scheduler = app.state.scheduler
+        model = scheduler.model
+        prompts = [scheduler.tokenizer.encode(" a" * n) for n in (1023, 896)]
+        assert list(map(len, prompts)) == [1023, 896]
+        group = ContinuousBatch(model, scheduler.prefixes)
+        first = group.advance([], prompts, [0., 0.])
+        short = torch.tensor([prompts[0]], device=model.device)
+        assert first[0] == next(steps(model, short, 1))[0].item()
+        actual = [first[1], group.advance([1], [], [0.])[0]]
+        assert group.lengths == [897]
+        assert group.cache.layers[0].keys.size(2) == 897
+        for _ in range(126):
+            actual.extend(group.advance([0], [], [0.]))
+        ids = torch.tensor([prompts[1]], device=model.device)
+        assert actual == [token.item() for token, _ in steps(model, ids, 128)]

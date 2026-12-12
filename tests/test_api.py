@@ -32,7 +32,7 @@ def test_stream(monkeypatch):
     monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [next(tokens)])
     with TestClient(api.app) as client:
         assert client.get("/health").json() == {"queued": 0, "active": 0}
-        for prompt in ("", "x"*897):
+        for prompt in ("", "x"*993):
             assert client.post("/generate", json={"prompt": prompt}).status_code == 422
         response = client.post("/generate", json={"prompt": "hi", "max_new_tokens": 2})
         events = [json.loads(line) for line in response.iter_lines()]
@@ -133,3 +133,36 @@ def test_metrics_lifetime_and_privacy(monkeypatch):
                 <= samples["llm_completion_seconds_sum", ()])
     with TestClient(api.app) as client:
         assert scrape(client)["llm_generated_tokens_total", ()] == 0
+
+
+@pytest.mark.parametrize("limit", [1, 32, 128])
+def test_request_context_boundary(limit):
+    from types import SimpleNamespace
+
+    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    scheduler = api.Scheduler(model, SimpleNamespace(encode=list))
+    prompt = "a" * (1024 - limit)
+    scheduler.submit(api.Generation(prompt=prompt, max_new_tokens=limit))
+    with pytest.raises(HTTPException) as error:
+        scheduler.submit(api.Generation(prompt=prompt + "a", max_new_tokens=limit))
+    assert error.value.status_code == 422
+    assert len(scheduler.waiting) == 1
+
+
+def test_body_limit_before_tokenization(monkeypatch):
+    from types import SimpleNamespace
+
+    encoded = []
+    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    tokenizer = SimpleNamespace(encode=lambda p: encoded.append(p) or [1],
+                                eos_token_id=0, decode=lambda *a, **kw: "")
+    monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
+    monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [0])
+    prompt = "🌍" * 4096
+    body = json.dumps({"prompt": prompt}).encode().ljust(api.MAX_BODY_BYTES)
+    headers = {"Content-Type": "application/json"}
+    with TestClient(api.app) as client:
+        assert client.post("/generate", content=body + b" ", headers=headers).status_code == 413
+        assert not encoded
+        assert client.post("/generate", content=body, headers=headers).status_code == 200
+        assert encoded == [prompt]

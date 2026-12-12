@@ -74,3 +74,30 @@ def test_disconnect_releases_capacity(monkeypatch):
                     release.set()
 
     asyncio.run(check())
+
+
+@pytest.mark.skipif(not os.getenv("RUN_HTTP_TESTS"), reason="requires a loopback socket")
+def test_chunked_body_limit(monkeypatch):
+    from benchmarks.http import local_server
+
+    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
+    monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
+    monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [0])
+
+    async def chunks(extra):
+        body = b'{"prompt":"hi"}'.ljust(api.MAX_BODY_BYTES + extra)
+        for start in range(0, len(body), 4096):
+            yield body[start:start+4096]
+
+    async def check():
+        async with local_server() as client:
+            for extra, expected in [(1, 413), (0, 200)]:
+                response = await client.post("/generate", content=chunks(extra),
+                                             headers={"Content-Type": "application/json"})
+                assert response.request.headers["transfer-encoding"] == "chunked"
+                assert response.status_code == expected
+            metrics = (await client.get("/metrics")).text
+            assert "llm_queue_seconds_count 1.0" in metrics
+
+    asyncio.run(check())
