@@ -135,3 +135,20 @@ With the API running, use `curl -s http://127.0.0.1:8000/metrics` to inspect a s
 Latency starts at scheduler admission after tokenization. Queue time ends at first batch selection. First-token time ends when the worker queues its first event. Completion time covers successful generations through their final queued event. These histograms exclude network delivery. Use the loopback benchmark for client latency. Ratios need a nonzero denominator.
 
 Each scheduler request has one terminal outcome. A full waiting queue counts as `rejected`. Disconnects before completion count as `cancelled`. Worker failures count as `error`. Successful generation ends with `length` or `eos`. Validation errors and connections rejected by Uvicorn never reach this counter.
+
+## KV copies during batch changes
+
+Run `python -m benchmarks.churn --device mps` or substitute `cpu`. One 576-token prompt generates 24 tokens while 12 shorter prompts (6–24 input tokens) rotate through the other three slots, generating 2–4 tokens each. The benchmark disables prefix reuse and ignores EOS to hold the workload fixed. It checks every output against independent cached decoding before eight timed runs. Each step returns token IDs to the host.
+
+The previous implementation rebuilt a Transformers DynamicCache after selecting or merging rows. Its constructor concatenated each assembled tensor with an empty tensor. The revised scheduler reuses the initialized dense layers and slices adjacent surviving rows as views until the next decode. Nonadjacent rows still need an indexed copy. This relies on the pinned Transformers version and GPT-2 dense layer layout.
+
+| Device | Implementation | Stable step ms | Replacement step ms | Shrink step ms | Total ms |
+|---|---|---:|---:|---:|---:|
+| MPS | Original | 5.46 | 22.35 | 10.14 | 298.20 |
+| MPS | Revised | 5.39 | 18.05 | 7.90 | 251.80 |
+| CPU | Original | 7.07 | 32.18 | 14.24 | 425.00 |
+| CPU | Revised | 6.63 | 26.69 | 11.15 | 349.99 |
+
+Step medians pool each category across runs. Total is the median sum of 23 steps per run, excluding initial prefill and HTTP. Replacement includes prefill for new arrivals. Shrink means rows left without replacements. Separate before and after runs used the same workload. A second revised MPS run measured 256.73 ms total. To reproduce the original, run the same benchmark file with the engine from commit `57c1695`.
+
+`python -m benchmarks.churn --profile` profiles one full CPU run including initial prefill. Cumulative allocations attributed to all `aten::cat` calls fell from 3,208 to 1,796 MiB and `aten::index_select` from 690 to 567 MiB. These totals include model operations and repeated allocations. They do not measure peak memory or GPU traffic.

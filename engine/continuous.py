@@ -1,5 +1,4 @@
 import torch
-from transformers import DynamicCache
 
 from engine.decode import select_token
 
@@ -30,10 +29,7 @@ class ContinuousBatch:
                 ids = ids.index_select(0, indices)
                 # Remove common left padding when the longest row leaves.
                 width = max(lengths[:len(keep)]) - 1
-                self.cache = DynamicCache(
-                    tuple(t[:, :, -width:].index_select(0, indices) for t in (layer.keys, layer.values))
-                    for layer in self.cache.layers
-                )
+                select_rows(self.cache, keep, indices, width)
             output = self._forward(ids, lengths[:len(keep)], self.cache)
             logits.append(output.logits[:, -1])
             caches.append(output.cache)
@@ -48,7 +44,9 @@ class ContinuousBatch:
             logits.append(output.logits[:, -1])
             caches.append(output.cache)
 
-        self.cache = caches[0] if len(caches) == 1 else merge(*caches, max(lengths))
+        self.cache = caches[0]
+        if len(caches) == 2:
+            merge(*caches, max(lengths))
         self.lengths = lengths
         temps = torch.tensor(temperatures, device=device)[:, None] if any(temperatures) else None
         self.tokens = select_token(torch.cat(logits) if len(logits) > 1 else logits[0], temps)
@@ -63,12 +61,26 @@ class ContinuousBatch:
                           cache=cache, use_cache=True, logits_to_keep=1)
 
 
+def select_rows(cache, keep, indices, width):
+    # Views survive only until the next DynamicLayer.update concatenates the new token.
+    contiguous = keep == list(range(keep[0], keep[0] + len(keep)))
+
+    def select(tensor):
+        if contiguous:
+            return tensor[keep[0]:keep[0]+len(keep), :, -width:]
+        return tensor[:, :, -width:].index_select(0, indices)
+
+    for layer in cache.layers:
+        layer.keys = select(layer.keys)
+        layer.values = select(layer.values)
+
+
 def merge(old, new, width):
+    """Reuse initialized dense layers. DynamicCache construction copies every tensor."""
     def pad(tensor):
         extra = width - tensor.size(2)
         return torch.nn.functional.pad(tensor, (0, 0, extra, 0)) if extra else tensor
 
-    return DynamicCache(
-        (torch.cat((pad(a.keys), pad(b.keys))), torch.cat((pad(a.values), pad(b.values))))
-        for a, b in zip(old.layers, new.layers, strict=True)
-    )
+    for a, b in zip(old.layers, new.layers, strict=True):
+        a.keys = torch.cat((pad(a.keys), pad(b.keys)))
+        a.values = torch.cat((pad(a.values), pad(b.values)))

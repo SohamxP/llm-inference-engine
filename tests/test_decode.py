@@ -121,3 +121,21 @@ def test_partial_prefix_with_active_decode(model):
     ]:
         assert cached.advance(*args) == plain.advance(*args)
     assert prefixes.reused == 4
+
+
+def test_contiguous_cache_selection_and_refill(model):
+    from engine.continuous import ContinuousBatch
+
+    group = ContinuousBatch(model)
+    prompts = [[2] * 10, [1, 2], [3, 4, 5], [6]]
+    first = group.advance([], prompts, [0.] * 4)
+    layers = list(group.cache.layers)
+    second = group.advance([1, 2], [[7] * 8], [0.] * 3)
+    histories = [prompts[i] + [first[i]] for i in (1, 2)] + [[7] * 8]
+    for row, history in enumerate(histories):
+        token, cache = next(steps(model, torch.tensor([history]), 1))
+        assert second[row] == token.item()
+        for original, actual, expected in zip(layers, group.cache.layers, cache.layers, strict=True):
+            assert original is actual
+            torch.testing.assert_close(actual.keys[row, :, -len(history):], expected.keys[0])
+            torch.testing.assert_close(actual.values[row, :, -len(history):], expected.values[0])
