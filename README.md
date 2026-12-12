@@ -10,12 +10,10 @@ Use Python 3.12. The first model load downloads weights from Hugging Face. Nativ
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m pytest -q
-RUN_MODEL_TESTS=1 python -m pytest -q
 python -m uvicorn engine.api:app --limit-concurrency 64
 ```
 
-The default suite uses a randomly initialized tiny GPT-2 and simulated requests. The optional test checks four simultaneous API requests against independent uncached DistilGPT2 predictions.
+In a second terminal, check readiness and stream a completion.
 
 ```sh
 curl http://127.0.0.1:8000/health
@@ -25,7 +23,18 @@ curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
 
 Each newline-delimited JSON event includes a token ID. The last event gives the completion text without the prompt or special tokens and a finish reason of `length` or `eos`. Decoding the full completion preserves characters split across tokens. Check for an `error` event if generation fails after streaming begins. Zero temperature selects greedy decoding. Positive values up to 2 sample from scaled logits.
 
-### Replay a sampled completion
+## Verify the build
+
+Run these commands from the repository root with the virtual environment active. Tests start and stop their own server on a temporary loopback port.
+
+```sh
+python -m pytest -q
+RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q
+```
+
+The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. The second adds DistilGPT2 and real HTTP connections. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.
+
+## Replay a sampled completion
 
 Pass an integer `seed` from 0 through 4294967295 with a positive temperature. For example, run this command twice and compare the streamed token IDs.
 

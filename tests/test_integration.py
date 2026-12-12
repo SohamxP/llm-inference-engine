@@ -36,7 +36,8 @@ def test_concurrent_generation():
 
 
 @pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
-def test_shared_prefix_across_requests():
+def test_shared_prefix_across_requests(monkeypatch):
+    monkeypatch.setenv("PREFIX_CACHE_MIB", "64")
     import torch
 
     with TestClient(app) as client:

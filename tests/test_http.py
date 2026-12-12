@@ -101,3 +101,26 @@ def test_chunked_body_limit(monkeypatch):
             assert "llm_queue_seconds_count 1.0" in metrics
 
     asyncio.run(check())
+
+
+@pytest.mark.skipif(
+    not (os.getenv("RUN_HTTP_TESTS") and os.getenv("RUN_MODEL_TESTS")),
+    reason="requires a loopback socket and DistilGPT2 weights",
+)
+def test_live_server():
+    from benchmarks.http import generate, local_server
+
+    async def check():
+        async with local_server() as client:
+            idle = {"active": 0, "queued": 0}
+            assert (await client.get("/health")).json() == idle
+            reference, _, _ = await generate(client)
+            streams = await asyncio.gather(*(generate(client) for _ in range(8)))
+            assert all(tokens == reference for tokens, _, _ in streams)
+            assert (await client.get("/health")).json() == idle
+            metrics = (await client.get("/metrics")).text
+            assert 'llm_requests_total{outcome="length"} 9.0' in metrics
+            assert "llm_generated_tokens_total 288.0" in metrics
+            assert "llm_first_token_seconds_count 9.0" in metrics
+
+    asyncio.run(check())
