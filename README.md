@@ -1,6 +1,22 @@
 # LLM inference engine
 
-Local DistilGPT2 text completion with PyTorch and FastAPI. Transformers supplies the tokenizer, weights, attention and KV tensors. The engine controls decoding, batching, admission and streaming. DistilGPT2 predicts continuations and can repeat itself.
+A local text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. Hugging Face supplies the DistilGPT2 model, tokenizer and attention implementation.
+
+[Run locally](#run-locally) · [Docker](#docker-on-cpu) · [Architecture](#architecture) · [Benchmarks](#reproduce-measurements) · [Tests](#verify-the-build)
+
+![Inference Lab showing a completed prompt and per-request timings](docs/playground.png)
+
+## Measured results
+
+On an M4 MacBook Air using MPS and float32 DistilGPT2, the biggest gains depended on the workload.
+
+| Change | Workload | Before | After |
+|---|---|---:|---:|
+| [Reuse KV tensors](#reproduce-measurements) | Median time to generate 32 tokens after a 192-token prompt | 730 ms | 159 ms |
+| [Batch four prompts](#reproduce-measurements) | Median aggregate generation throughput | 201 tok/s | 603 tok/s |
+| [Refill slots between tokens](#continuous-batching) | Median request completion in a mixed burst of eight | 371 ms | 134 ms |
+
+These measurements exclude HTTP. The [loopback benchmark](#loopback-http-measurements) includes queueing and network delivery. DistilGPT2 predicts continuations and may repeat itself or produce inaccurate text.
 
 ## Inference Lab
 
@@ -9,6 +25,9 @@ The Vue 3 playground uses Frappe UI for buttons, dropdowns, badges and tooltips.
 - Choose a prompt example or write your own. Adjust the token limit, temperature and seed, then select **Generate** or press Cmd/Ctrl + Enter. **Stop** cancels a running stream.
 - Output timings measure the browser request through receipt of the token events. Token throughput includes prefill. History retains the last 50 successful runs in tab memory until refresh. Select one to restore it.
 - Metrics polls the active and waiting counts plus prefix cache counters every four seconds. The device label comes from `GET /engine`.
+- Open **Benchmarks** to compare recorded medians. Select **6×** and **Run test** to send six simultaneous requests to the current server. Compare first-token times across rows as four slots fill and become available. Browser connection limits, competing work and warm-up can affect the result. Leaving this tab cancels the test.
+
+![Recorded KV latency and a live four-request browser test](docs/benchmarks.png)
 
 ## Run locally
 
@@ -44,7 +63,7 @@ python -m pytest -q
 RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q
 ```
 
-The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. The second adds DistilGPT2 and real HTTP connections. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.
+The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. [CI](.github/workflows/checks.yml) builds the frontend and also runs the loopback tests that use simulated model outputs. The second adds DistilGPT2 and real HTTP connections. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.
 
 ## Replay a sampled completion
 
@@ -58,6 +77,25 @@ curl -N http://127.0.0.1:8000/generate -H 'Content-Type: application/json' \
 Each seeded request owns a PyTorch random generator on the model device. It follows the request as rows enter and leave the batch. Other requests cannot consume its random draws. Omitting the seed or passing `null` uses the default generator. Temperature zero always uses greedy decoding.
 
 Replay is best effort. Keep the model, prompt, settings, device and library versions fixed. Numerical differences across batch shapes or hardware can change token probabilities and subsequent output. A batch containing seeded sampling selects tokens per row, which can add overhead. The model forward pass stays batched.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Client["Vue playground or HTTP client"] -->|POST /generate| API["FastAPI validation and tokenization"]
+    API --> Queue["FIFO queue · 16 waiting"]
+    Queue --> Batch["Continuous batching · 4 active"]
+    Batch -->|New prompts| Prefill["Prefill uncached suffix"]
+    Prefix["Bounded prefix cache"] <--> Prefill
+    Prefill --> Model["DistilGPT2 · MPS or CPU"]
+    Batch -->|Surviving rows| Decode["One-token decode with KV cache"]
+    Decode --> Model
+    Model --> Pick["Greedy selection or sampling"]
+    Pick -->|NDJSON token event| Client
+    Pick -->|Unfinished requests| Batch
+```
+
+Follow a request through [admission and streaming](engine/api.py), [batch updates](engine/continuous.py), [prefix reuse](engine/prefix.py) and [token selection](engine/decode.py). The [learning scripts](learning/) build up from tensors to a small GPT and an uncached reference implementation.
 
 ## Scheduling and limits
 
