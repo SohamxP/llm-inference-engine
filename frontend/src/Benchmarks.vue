@@ -4,7 +4,7 @@ import { Button, Badge } from 'frappe-ui'
 import { ChartNoAxesColumn, Radio, Play, Square } from '@lucide/vue'
 import { complete } from './engine'
 
-defineProps({ online: Boolean, device: String })
+defineProps({ online: Boolean, device: String, publicDemo: Boolean })
 
 // Recorded medians from the README. Keep historical measurements separate from live runs.
 const comparisons = [
@@ -131,7 +131,18 @@ async function burst() {
       </div>
       <small>{{ chart.detail }} Timings exclude HTTP.</small>
     </section>
-    <section class="panel">
+    <section v-if="publicDemo" class="panel">
+      <h2><Radio />Live load test</h2>
+      <p class="note">
+        Concurrent load tests are available locally. This shared CPU demo reserves capacity for
+        individual requests.
+      </p>
+      <small class="note"
+        >Use the Playground for live timings or run the project locally to compare concurrent
+        requests.</small
+      >
+    </section>
+    <section v-else class="panel">
       <div class="row">
         <h2><Radio />Live load test</h2>
         <Badge v-if="device" theme="blue" :label="device" />

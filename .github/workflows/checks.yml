@@ -20,6 +20,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
+      - run: node --test frontend/tests/*.test.js
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
