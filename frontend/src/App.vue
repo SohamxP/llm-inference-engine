@@ -33,14 +33,14 @@ import {
 import Benchmarks from './Benchmarks.vue'
 import { complete, useEngine } from './engine'
 
-const { server, online, refresh } = useEngine()
+const page = ref(0)
+const { server, online, refresh } = useEngine(page)
 const tabs = [
   ['Playground', SquareTerminal],
   ['History', History],
   ['Metrics', Activity],
   ['Benchmarks', ChartNoAxesColumn],
 ]
-const page = ref(0)
 const examples = [
   ['Artificial intelligence', 'The future of artificial intelligence is'],
   ['Space exploration', 'The first human colony on Mars was'],
@@ -104,9 +104,10 @@ const valid = computed(
         settings.value.seed >= 0 &&
         settings.value.seed < 2 ** 32)),
 )
+const slow = ref(false)
 let controller
 async function run() {
-  if (busy.value || !valid.value || !prompt.value.trim() || online.value === false) return
+  if (busy.value || !valid.value || !prompt.value.trim() || online.value !== true) return
   const options = {
     ...settings.value,
     prompt: prompt.value,
@@ -114,6 +115,7 @@ async function run() {
   }
   controller = new AbortController()
   busy.value = true
+  const timer = setTimeout(() => (slow.value = true), 3000)
   copied.value = false
   result.value = null
   error.value = ''
@@ -129,6 +131,8 @@ async function run() {
       else error.value = 'Generation stopped.'
     } else error.value = e.message
   } finally {
+    clearTimeout(timer)
+    slow.value = false
     busy.value = false
     refresh()
   }
@@ -202,6 +206,7 @@ const metrics = computed(() => {
           <component :is="icon" />{{ title }}
         </button>
       </nav>
+      <Button v-if="online === false" variant="outline" @click="refresh">Reconnect</Button>
       <div class="connection">
         <i :class="{ up: online }" />{{
           online === null ? 'Connecting' : online ? 'Engine online' : 'Offline'
@@ -239,12 +244,20 @@ const metrics = computed(() => {
           [
             'Experiment with prompts and generation parameters.',
             'Your last 50 completed runs in this tab. Reloading clears history.',
-            'Live engine statistics, refreshed every four seconds.',
-            'Compare recorded results or run a live test.',
+            server?.public_demo
+              ? 'Engine statistics at last refresh.'
+              : 'Live engine statistics, refreshed while this tab is visible.',
+            server?.public_demo
+              ? 'Compare recorded results from an Apple M4.'
+              : 'Compare recorded results or run a live test.',
           ][page]
         }}
       </p>
     </div>
+    <p v-if="server?.public_demo && page === 0" class="demo-note">
+      Public demo · Shared quota of 24 requests per minute. Avoid sensitive prompts. The first
+      request may take a few seconds.
+    </p>
     <div v-if="page === 0" class="workspace">
       <section class="panel prompt">
         <div class="row">
@@ -280,7 +293,7 @@ const metrics = computed(() => {
             variant="solid"
             theme="blue"
             class="go"
-            :disabled="!valid || !prompt.trim() || online === false"
+            :disabled="!valid || !prompt.trim() || online !== true"
             @click="run"
           >
             <template #prefix><Play fill="currentColor" /></template>Generate<template #suffix
@@ -319,7 +332,13 @@ const metrics = computed(() => {
           </div>
           <div v-else-if="!error" class="empty">
             <div class="stars"><Sparkles /></div>
-            {{ busy ? 'Waiting for first token…' : 'Generated text will appear here' }}
+            {{
+              busy
+                ? slow
+                  ? 'Still waiting. The server may be starting or busy…'
+                  : 'Waiting for first token…'
+                : 'Generated text will appear here'
+            }}
           </div>
         </div>
         <div class="stats">
@@ -339,8 +358,7 @@ const metrics = computed(() => {
         <div class="model">
           <div class="cube"><Box /></div>
           <div>
-            <b>{{ server?.model || 'DistilGPT2' }}</b
-            ><small>{{
+            <b>{{ server?.model || 'DistilGPT2' }}</b><small>{{
               server ? Math.round(server.parameters / 1e6) + 'M parameters' : 'Local model'
             }}</small>
           </div>
@@ -349,8 +367,7 @@ const metrics = computed(() => {
         <fieldset :disabled="busy">
           <div class="param" v-for="r in ranges" :key="r.key">
             <div class="row">
-              <label :for="r.key">{{ r.label }}</label
-              ><Tooltip :text="r.tip"
+              <label :for="r.key">{{ r.label }}</label><Tooltip :text="r.tip"
                 ><button :aria-label="r.tip"><CircleHelp /></button
               ></Tooltip>
               <input
@@ -435,18 +452,23 @@ const metrics = computed(() => {
     <section v-else-if="page === 2" class="panel overview">
       <div class="row">
         <h2><Activity />Engine metrics</h2>
+        <Button v-if="server?.public_demo" variant="outline" @click="refresh">Refresh</Button>
         <a class="docs" href="/metrics" target="_blank" rel="noopener"
           >Prometheus<ArrowUpRight
         /></a>
       </div>
       <div v-if="online" class="gridmetrics">
         <div v-for="[name, val] in metrics" :key="name">
-          <small>{{ name }}</small
-          ><b>{{ val }}</b>
+          <small>{{ name }}</small><b>{{ val }}</b>
         </div>
       </div>
       <p v-else class="empty">Waiting for the engine…</p>
     </section>
-    <Benchmarks v-else :online="online" :device="server?.device" />
+    <Benchmarks
+      v-else
+      :online="online"
+      :public-demo="server?.public_demo"
+      :device="server?.device"
+    />
   </main>
 </template>
