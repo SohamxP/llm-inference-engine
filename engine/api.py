@@ -139,6 +139,9 @@ class Scheduler:
 
 @asynccontextmanager
 async def lifespan(app):
+    if os.getenv("PUBLIC_DEMO") == "1":
+        torch.set_num_threads(2)
+        os.environ["PREFIX_CACHE_MIB"] = "0"
     scheduler = Scheduler(*load_model())
     app.state.scheduler = scheduler
     worker = asyncio.create_task(scheduler.run())
@@ -182,9 +185,31 @@ async def cache_stats():
             "bytes": cache.bytes, "budget_bytes": cache.budget, "evictions": cache.evictions}
 
 
+# Process-local global admission limit; no client identifiers or prompt logs.
+# Applies only to the public demo. Restarts reset the counter.
+_demo_window = 0.0
+_demo_count = 0
+
+
+def enforce_demo_limit(options):
+    global _demo_window, _demo_count
+    if os.getenv("PUBLIC_DEMO") != "1":
+        return
+    if options.max_new_tokens > 128:
+        raise HTTPException(422, "Public demo output limit exceeded")
+    now = perf_counter()
+    if now - _demo_window >= 60:
+        _demo_window, _demo_count = now, 0
+    if _demo_count >= 24:
+        raise HTTPException(429, "Public demo busy; retry in a minute",
+                            headers={"Retry-After": "60"})
+    _demo_count += 1
+
+
 @app.post("/generate")
 async def generate(options: Generation, request: Request, stream_text: bool = False):
     scheduler = app.state.scheduler
+    enforce_demo_limit(options)
     job = scheduler.submit(options)
 
     async def events():
