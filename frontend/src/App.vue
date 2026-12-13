@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { Button, Dropdown, Tooltip, Badge } from 'frappe-ui'
 import {
+  ChartNoAxesColumn,
   SquareTerminal,
   History,
   Activity,
@@ -29,6 +30,7 @@ import {
   Sparkles,
   ArrowRight,
 } from '@lucide/vue'
+import Benchmarks from './Benchmarks.vue'
 import { complete, useEngine } from './engine'
 
 const { server, online, refresh } = useEngine()
@@ -36,6 +38,7 @@ const tabs = [
   ['Playground', SquareTerminal],
   ['History', History],
   ['Metrics', Activity],
+  ['Benchmarks', ChartNoAxesColumn],
 ]
 const page = ref(0)
 const examples = [
@@ -237,6 +240,7 @@ const metrics = computed(() => {
             'Experiment with prompts and generation parameters.',
             'Your last 50 completed runs in this tab. Reloading clears history.',
             'Live engine statistics, refreshed every four seconds.',
+            'Compare recorded results or run a live test.',
           ][page]
         }}
       </p>
@@ -428,7 +432,7 @@ const metrics = computed(() => {
         <ArrowRight />
       </button>
     </section>
-    <section v-else class="panel overview">
+    <section v-else-if="page === 2" class="panel overview">
       <div class="row">
         <h2><Activity />Engine metrics</h2>
         <a class="docs" href="/metrics" target="_blank" rel="noopener"
@@ -443,5 +447,6 @@ const metrics = computed(() => {
       </div>
       <p v-else class="empty">Waiting for the engine…</p>
     </section>
+    <Benchmarks v-else :online="online" :device="server?.device" />
   </main>
 </template>
