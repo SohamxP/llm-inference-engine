@@ -1,8 +1,9 @@
 import asyncio
 import json
 import logging
+import math
 import os
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,8 @@ from time import perf_counter
 
 import torch
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -24,8 +26,8 @@ from engine.metrics import Metrics
 
 class Generation(BaseModel):
     prompt: str = Field(min_length=1, max_length=4096)
-    max_new_tokens: int = Field(default=32, ge=1, le=128)
-    temperature: float = Field(default=0, ge=0, le=2)
+    max_new_tokens: int = Field(default=32, strict=True, ge=1, le=128)
+    temperature: float = Field(default=0, strict=True, allow_inf_nan=False, ge=0, le=2)
     seed: int | None = Field(default=None, strict=True, ge=0, le=2**32 - 1)
 
 
@@ -45,13 +47,28 @@ class Scheduler:
     def __init__(self, model, tokenizer):
         self.model = model
         self.tokenizer = tokenizer
-        self.prefixes = PrefixCache(budget=int(os.getenv("PREFIX_CACHE_MIB", "64")) * 1024**2)
+        self.public = os.getenv("PUBLIC_DEMO") == "1"
+        self.admissions = deque()
+        budget = 0 if self.public else int(os.getenv("PREFIX_CACHE_MIB", "64"))
+        self.prefixes = PrefixCache(budget=budget * 1024**2)
         self.waiting = OrderedDict()
         self.ready = asyncio.Event()
         self.active = 0
         self.metrics = Metrics(self)
 
+    def check_capacity(self):
+        # Shared by all clients and stream formats in this single-worker demo.
+        now = perf_counter()
+        while self.admissions and now - self.admissions[0] >= 60:
+            self.admissions.popleft()
+        if len(self.admissions) >= 24:
+            retry = max(1, math.ceil(60 - (now - self.admissions[0])))
+            raise HTTPException(429, "Public demo busy", headers={"Retry-After": str(retry)})
+        self.admissions.append(now)
+
     def submit(self, options):
+        if self.public:
+            self.check_capacity()
         ids = self.tokenizer.encode(options.prompt)
         # Continuous batching trims shared padding as longer rows finish.
         available = self.model.config.n_positions - options.max_new_tokens
@@ -141,7 +158,6 @@ class Scheduler:
 async def lifespan(app):
     if os.getenv("PUBLIC_DEMO") == "1":
         torch.set_num_threads(2)
-        os.environ["PREFIX_CACHE_MIB"] = "0"
     scheduler = Scheduler(*load_model())
     app.state.scheduler = scheduler
     worker = asyncio.create_task(scheduler.run())
@@ -163,7 +179,7 @@ async def engine_info():
     model = scheduler.model
     return {"model": "DistilGPT2", "device": model.device.type.upper(),
             "parameters": sum(p.numel() for p in model.parameters()),
-            "context": model.config.n_positions}
+            "context": model.config.n_positions, "public_demo": scheduler.public}
 
 
 @app.get("/health")
@@ -185,31 +201,15 @@ async def cache_stats():
             "bytes": cache.bytes, "budget_bytes": cache.budget, "evictions": cache.evictions}
 
 
-# Process-local global admission limit; no client identifiers or prompt logs.
-# Applies only to the public demo. Restarts reset the counter.
-_demo_window = 0.0
-_demo_count = 0
-
-
-def enforce_demo_limit(options):
-    global _demo_window, _demo_count
-    if os.getenv("PUBLIC_DEMO") != "1":
-        return
-    if options.max_new_tokens > 128:
-        raise HTTPException(422, "Public demo output limit exceeded")
-    now = perf_counter()
-    if now - _demo_window >= 60:
-        _demo_window, _demo_count = now, 0
-    if _demo_count >= 24:
-        raise HTTPException(429, "Public demo busy; retry in a minute",
-                            headers={"Retry-After": "60"})
-    _demo_count += 1
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError):
+    # Never serialize raw prompts, non-finite numbers or malformed Unicode.
+    return JSONResponse(status_code=422, content={"detail": "Invalid request. Check JSON and parameter limits."})
 
 
 @app.post("/generate")
 async def generate(options: Generation, request: Request, stream_text: bool = False):
     scheduler = app.state.scheduler
-    enforce_demo_limit(options)
     job = scheduler.submit(options)
 
     async def events():

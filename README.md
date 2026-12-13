@@ -1,12 +1,14 @@
 # LLM inference engine
 
-A local text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. Hugging Face supplies the DistilGPT2 model, tokenizer and attention implementation.
+[Open the live demo](https://inference.sohampanchal.dev/) · [API docs](https://inference.sohampanchal.dev/docs) · [Public measurements](#preliminary-public-http-measurements)
+
+A text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. Hugging Face supplies the DistilGPT2 model, tokenizer and attention implementation.
 
 [Run locally](#run-locally) · [Docker](#docker-on-cpu) · [Architecture](#architecture) · [Benchmarks](#reproduce-measurements) · [Tests](#verify-the-build)
 
 ![Inference Lab showing a completed prompt and per-request timings](docs/playground.png)
 
-## Measured results
+## Local measurements
 
 On an M4 MacBook Air using MPS and float32 DistilGPT2, the biggest gains depended on the workload.
 
@@ -18,14 +20,59 @@ On an M4 MacBook Air using MPS and float32 DistilGPT2, the biggest gains depende
 
 These measurements exclude HTTP. The [loopback benchmark](#loopback-http-measurements) includes queueing and network delivery. DistilGPT2 predicts continuations and may repeat itself or produce inaccurate text.
 
+## Public demo
+
+The HTTPS domain routes to a Google Cloud Run service in us-central1. One container serves the Vite build, FastAPI and one Uvicorn worker. The Docker build downloads the tokenizer and pretrained weights into the image. Runtime model loading uses the offline cache. The service listens on Cloud Run's `PORT`, defaulting to 8000 locally.
+
+The intended deployment is request-based CPU allocation, two vCPUs, 2 GiB RAM and zero to one instance. Verify these provider settings separately. In December 2026 the live API reported CPU, 81,912,576 parameters, a 1,024-token context and zero prefix cache budget. The numbers below describe the deployed service before the local review changes.
+
+| Route | Purpose |
+|---|---|
+| `POST /generate` | Stream one completion as newline-delimited JSON |
+| `GET /health` | Active and waiting counts |
+| `GET /engine` | Model, parameter count, device and context |
+| `GET /cache` | Aggregate prefix usage, hits and evictions |
+| `GET /metrics` | Prometheus counters, gauges and histograms |
+| `GET /docs`, `GET /openapi.json` | Interactive API and schema |
+
+**Public mode in this checkout.** Set `PUBLIC_DEMO=1` and `PREFIX_CACHE_MIB=0`. The scheduler forces cross-request prefix storage off and limits PyTorch to two CPU threads. The KV cache for active requests remains enabled. Each process allows 24 generation attempts per rolling 60 seconds across all clients. Both streaming formats use this gate before tokenization. Context and queue rejections can consume quota. Headers never select a different bucket. The browser load test is local only. There is no separate inference path for benchmarks.
+
+- HTTP 413 means the body exceeds 64 KiB. HTTP 422 covers schema or context violations. HTTP 429 includes a Retry-After delay in seconds. HTTP 503 indicates capacity pressure. Clients must also handle an error event after HTTP 200.
+- The shared quota resets on restart and is independent per worker or revision. One visitor can exhaust it. It cannot cap spending, stop all traffic or guarantee capacity. Status, static assets and schema requests are outside the generation quota.
+- The demo is unauthenticated. Avoid private input. History lives in tab memory. Idle periods may add startup latency, including before the page loads. Cloud and browser buffering can change when tokens become visible.
+- On a local Docker run limited to two CPUs and 2 GiB, four simultaneous 896-token inputs each generated 128 tokens. The container memory high-water mark was 1,098 MiB, including the test client. The scheduler returned to idle with zero retained prefix bytes. This single check does not establish a production memory ceiling.
+
+### Preliminary public HTTP measurements
+
+**December 13, 2026.** Nine sequential HTTPS requests from one client. Each cell shows median / nearest-rank p95. With three observations per case, p95 is simply the largest observation. Higher throughput percentiles describe faster runs. These samples cannot establish sustained capacity or tail reliability.
+
+| Prompt / output tokens | n | First token ms | End-to-end ms | Overall tok/s | Post-first-token tok/s |
+|---|---:|---:|---:|---:|---:|
+| 6 / 8 | 3 | 124.51 / 171.36 | 581.58 / 593.54 | 13.76 / 15.48 | 17.18 / 17.51 |
+| 6 / 32 | 3 | 118.43 / 124.49 | 1956.30 / 2017.70 | 16.36 / 16.64 | 16.88 / 17.15 |
+| 96 / 16 | 3 | 320.04 / 338.49 | 1227.28 / 1243.27 | 13.04 / 13.99 | 16.59 / 17.33 |
+
+The [client](benchmarks/public.py) rotates the three cases three times, waiting two seconds between responses and the next request. It uses the default token stream, temperature 0.8 and seed 42. The longer prompt repeats the six-token input 16 times. Final text hashes matched within each case. Both lengths change in the third case, so it does not isolate prompt cost.
+
+First-token time ends at the first complete JSON line. Total time runs through response close. Overall rate divides output tokens by total seconds. The decode proxy divides the remaining tokens by seconds between first and last events, omitting spans under 10 ms. This includes client and network effects. No server trace or startup logs were available to attribute a slow response to cold start.
+
+Summarize the [saved samples](benchmarks/public-2026-12-13.jsonl) offline first. The optional live command consumes shared quota. Run it once only with permission, and stop on errors.
+
+```sh
+python -m benchmarks.public benchmarks/public-2026-12-13.jsonl
+# Optional live measurement, nine requests at most
+python -m benchmarks.public --run > /tmp/inference-sample.jsonl
+python -m benchmarks.public /tmp/inference-sample.jsonl
+```
+
 ## Inference Lab
 
 The Vue 3 playground uses Frappe UI for buttons, dropdowns, badges and tooltips. FastAPI serves the built app at [localhost:8000](http://localhost:8000/) alongside [Swagger](http://localhost:8000/docs). Docker builds both automatically.
 
 - Choose a prompt example or write your own. Adjust the token limit, temperature and seed, then select **Generate** or press Cmd/Ctrl + Enter. **Stop** cancels a running stream.
 - Output timings measure the browser request through receipt of the token events. Token throughput includes prefill. History retains the last 50 successful runs in tab memory until refresh. Select one to restore it.
-- Metrics polls the active and waiting counts plus prefix cache counters every four seconds. The device label comes from `GET /engine`.
-- Open **Benchmarks** to compare recorded medians. Select **6×** and **Run test** to send six simultaneous requests to the current server. Compare first-token times across rows as four slots fill and become available. Browser connection limits, competing work and warm-up can affect the result. Leaving this tab cancels the test.
+- Metrics refreshes on demand in public mode. Locally it polls every four seconds while visible. The device label comes from `GET /engine`.
+- Open **Benchmarks** to compare recorded medians. Locally, select **6×** and **Run test** to send six simultaneous requests to the current server. Compare first-token times across rows as four slots fill and become available. Browser connection limits, competing work and warm-up can affect the result. Leaving this tab cancels the test.
 
 ![Recorded KV latency and a live four-request browser test](docs/benchmarks.png)
 
@@ -61,9 +108,10 @@ Run these commands from the repository root with the virtual environment active.
 ```sh
 python -m pytest -q
 RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q
+node --test frontend/tests/*.test.js
 ```
 
-The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. [CI](.github/workflows/checks.yml) builds the frontend and also runs the loopback tests that use simulated model outputs. The second adds DistilGPT2 and real HTTP connections. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.
+The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. [CI](.github/workflows/checks.yml) builds the frontend and also runs the loopback tests that use simulated model outputs. The second adds DistilGPT2 and real HTTP connections. The Node tests check error messages and stream parsing without a browser. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.
 
 ## Replay a sampled completion
 
@@ -103,7 +151,7 @@ One process loads one model. A FIFO queue holds 16 waiting requests. An idle wor
 
 Prompts allow 1–4096 characters. Each request reserves its own output budget of 1–128 tokens. The prompt token count plus `max_new_tokens` must fit the 1,024-token context. A request for one token can use 1,023 prompt tokens, the default 32 allows 992, and 128 allows 896. Invalid lengths return HTTP 422 before queue admission.
 
-Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Keep the server local. It has no authentication or per-client rate limits.
+Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Use the default mode only on trusted local networks.
 
 ## Reproduce measurements
 
@@ -153,9 +201,11 @@ This burst favors early admission because one long request starts alongside thre
 
 ## Docker on CPU
 
+Build with network access. The image includes the model. Add `-e PUBLIC_DEMO=1 -e PREFIX_CACHE_MIB=0` before the image name to exercise the public settings locally.
+
 ```sh
 docker build -t llm-inference-engine:local .
-docker run --rm -p 127.0.0.1:8000:8000 -v llm-models:/root/.cache/huggingface llm-inference-engine:local
+docker run --rm -p 127.0.0.1:8000:8000 llm-inference-engine:local
 ```
 
 ## Loopback HTTP measurements
