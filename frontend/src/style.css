@@ -723,3 +723,33 @@ input[type='range']::-webkit-slider-thumb {
     font-size: 11px;
   }
 }
+
+@media (min-width: 821px) and (max-width: 1070px) {
+  nav {
+    gap: 12px;
+    margin-left: 0;
+  }
+  nav button svg.lucide {
+    display: none;
+  }
+  .bar {
+    gap: 12px;
+  }
+}
+@media (max-width: 610px) {
+  nav button svg.lucide {
+    display: none;
+  }
+  nav {
+    justify-content: space-between;
+  }
+  nav button {
+    padding: 0;
+    font-size: clamp(11px, 3.2vw, 14px);
+  }
+  .intro {
+    height: auto;
+    min-height: 117px;
+    padding: 18px 0;
+  }
+}
