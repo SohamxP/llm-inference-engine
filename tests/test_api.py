@@ -61,12 +61,19 @@ def test_worker_recovers_after_failure(monkeypatch):
         assert "llm_completion_seconds_count 1.0" in metrics
 
 
-def test_refill_and_cancel(monkeypatch):
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+def test_refill_and_cancel(monkeypatch, backend):
+    monkeypatch.setenv("KV_BACKEND", backend)
     from types import SimpleNamespace
 
     async def check():
-        model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
-        tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
+        from transformers import GPT2Config, GPT2LMHeadModel
+
+        model = GPT2LMHeadModel(GPT2Config(n_layer=1, n_head=1, n_embd=8,
+                                          n_positions=32, vocab_size=32)).eval()
+        tokenizer = SimpleNamespace(encode=lambda text: [ord(text) - ord("a") + 1],
+                                    eos_token_id=None, decode=lambda *a, **kw: "")
+        original = api.ContinuousBatch.advance
         scheduler = api.Scheduler(model, tokenizer)
         calls = []
 
@@ -74,7 +81,7 @@ def test_refill_and_cancel(monkeypatch):
             calls.append((keep, prompts))
             if len(calls) == 2:
                 long.cancelled.set()
-            return [1] * len(temperatures)
+            return original(self, keep, prompts, temperatures, generators)
 
         monkeypatch.setattr(api.ContinuousBatch, "advance", advance)
         long = scheduler.submit(api.Generation(prompt="a", max_new_tokens=10))
@@ -85,7 +92,7 @@ def test_refill_and_cancel(monkeypatch):
         try:
             await asyncio.wait_for(last.events.get(), 2)
             assert (await asyncio.wait_for(last.events.get(), 2))["finish_reason"] == "length"
-            assert calls[1:] == [([0], [["e"]]), ([1], [])]
+            assert calls[1:] == [([0], [[5]]), ([1], [])]
             assert long.events.qsize() == 1
         finally:
             worker.cancel()

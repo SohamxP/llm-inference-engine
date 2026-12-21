@@ -172,3 +172,20 @@ def test_greedy_matches_hugging_face(model, cached):
                               pad_token_id=0, use_cache=False)
     actual = torch.cat([token for token, _ in steps(model, ids, 5, cached=cached)], dim=1)
     assert torch.equal(actual, expected[:, ids.size(1):])
+
+
+def test_paged_batch_turnover(model):
+    from engine.continuous import ContinuousBatch
+
+    dense = ContinuousBatch(model)
+    paged = ContinuousBatch(model, paged_rows=4)
+    for keep, arrivals in [
+        ([], [[1] * 11, [2, 3], [4] * 5]),
+        ([2, 0], [[1, 3, 6]]),
+        ([1, 2], []),
+        ([], [[2]]),
+    ]:
+        temps = [0.] * (len(keep) + len(arrivals))
+        assert paged.advance(keep, arrivals, temps) == dense.advance(keep, arrivals, temps)
+        assert paged.cache is None
+        assert paged.storage.pool.stats()["used_blocks"] == len(temps)

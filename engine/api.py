@@ -48,6 +48,10 @@ class Scheduler:
         self.model = model
         self.tokenizer = tokenizer
         self.public = os.getenv("PUBLIC_DEMO") == "1"
+        backend = os.getenv("KV_BACKEND", "dense")
+        if backend not in ("dense", "paged"):
+            raise ValueError("KV_BACKEND must be dense or paged")
+        self.paged_rows = 4 if backend == "paged" else 0
         self.admissions = deque()
         budget = 0 if self.public else int(os.getenv("PREFIX_CACHE_MIB", "64"))
         self.prefixes = PrefixCache(budget=budget * 1024**2)
@@ -106,7 +110,7 @@ class Scheduler:
             keep = [i for i, _ in survivors]
             jobs = [j for _, j in survivors]
             if not jobs:
-                group = ContinuousBatch(self.model, self.prefixes)
+                group = None
                 self.active = 0
                 await self.ready.wait()
                 await asyncio.sleep(.005)
@@ -121,6 +125,8 @@ class Scheduler:
             self.active = len(jobs)
             survivors = []
             try:
+                if group is None:
+                    group = ContinuousBatch(self.model, self.prefixes, paged_rows=self.paged_rows)
                 tokens = await asyncio.to_thread(
                     group.advance, keep, [j.ids for j in jobs[len(keep):]],
                     [j.options.temperature for j in jobs], [j.generator for j in jobs],

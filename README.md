@@ -153,6 +153,19 @@ Prompts allow 1–4096 characters. Each request reserves its own output budget o
 
 Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Use the default mode only on trusted local networks.
 
+## Experimental paged KV storage
+
+Set `KV_BACKEND=paged` when starting the server to store active GPT-2 sequences in 16-token pages. The default is `dense`. Each active group reserves capacity for four full contexts (144 MiB of float32 DistilGPT2 KV). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for Hugging Face dense attention. Temporary tensors and the existing prefix snapshot cache consume additional memory. Cross-request prefix snapshots still use their separate LRU budget.
+
+The M4 churn benchmark generates 24 tokens for one long request alongside 12 shorter requests. All output IDs matched across backends. Times below are median milliseconds with observed ranges across four alternating trials per backend after warm-up. Total time includes initial prefill and group construction and excludes tokenization and HTTP. A separate instrumented pass timed 23 cache gathers, synchronizing MPS at both boundaries.
+
+| Device and samples | Dense total ms | Paged total ms | Median gather ms |
+|---|---:|---:|---:|
+| [CPU](benchmarks/paged-m4-cpu.json) | 616 (613–630) | 686 (682–701) | 4.78 |
+| [MPS](benchmarks/paged-m4-mps.json) | 384 (379–400) | 442 (436–450) | 3.73 |
+
+Run `python -m benchmarks.paged --device mps --output /tmp/paged-mps.json` or substitute `cpu` and a new output path. This backend measures the cost of paged storage with dense attention. Both devices completed this workload faster with the dense backend.
+
 ## Reproduce measurements
 
 ```sh

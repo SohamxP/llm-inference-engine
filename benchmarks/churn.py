@@ -9,8 +9,8 @@ from engine.continuous import ContinuousBatch
 from engine.decode import load_model, steps
 
 
-def workload(model, prompts):
-    group = ContinuousBatch(model)
+def workload(model, prompts, *, paged_rows=0):
+    group = ContinuousBatch(model, paged_rows=paged_rows)
     histories = [[] for _ in prompts]
     active = []
     keep = []

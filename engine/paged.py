@@ -103,3 +103,45 @@ class PagedKVPool:
         return dict(reserved_bytes=self._pages.nbytes, used_blocks=occupied,
                     free_blocks=len(self._free), references=sum(self._refs),
                     unused_tail_slots=occupied * self.block_size - sum(used.values()))
+
+
+class PagedBatchStorage:
+    """Bridge GPT-2's dense forward cache and persistent per-request pages."""
+
+    def __init__(self, model, max_rows, block_size=16):
+        config = model.config
+        blocks_per_row = (config.n_positions + block_size - 1) // block_size
+        self.pool = PagedKVPool(max_rows * blocks_per_row, block_size, config.n_layer,
+                                config.n_head, config.n_embd // config.n_head,
+                                dtype=model.dtype, device=model.device)
+        self.rows = []
+        self.next_key = 0
+
+    def retain(self, keep):
+        for i, key in enumerate(self.rows):
+            if i not in keep:
+                self.pool.release(key)
+        self.rows = [self.rows[i] for i in keep]
+
+    def materialize(self, lengths):
+        from transformers import DynamicCache
+
+        width = max(lengths)
+        rows = [torch.nn.functional.pad(self.pool.read(key), (0, 0, width - length, 0))
+                for key, length in zip(self.rows, lengths, strict=True)]
+        batch = torch.stack(rows, dim=2)  # layers, K/V, rows, heads, positions, width
+        return DynamicCache((layer[0], layer[1]) for layer in batch)
+
+    def save(self, cache, lengths, *, arrivals):
+        for i, length in enumerate(lengths):
+            if arrivals:
+                key = self.next_key
+                self.next_key += 1
+                self.pool.create(key)
+                self.rows.append(key)
+            else:
+                key = self.rows[i]
+            count = length if arrivals else 1
+            chunk = torch.stack([torch.stack([t[i, :, -count:] for t in (layer.keys, layer.values)])
+                                 for layer in cache.layers])
+            self.pool.append(key, chunk)

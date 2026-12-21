@@ -10,7 +10,9 @@ from engine.decode import steps
 
 
 @pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
-def test_concurrent_generation():
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+def test_concurrent_generation(monkeypatch, backend):
+    monkeypatch.setenv("KV_BACKEND", backend)
     import torch
 
     with TestClient(app) as client:

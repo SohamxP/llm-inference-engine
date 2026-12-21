@@ -3,7 +3,7 @@
 | Order | Milestone | State and entry points |
 |---|---|---|
 | 1 | Reproducible baseline | Verified dense KV on native MPS. See evidence below. |
-| 2 | Paged KV storage | Allocator implemented in engine/paged.py. Decoder integration, prefix eviction and benchmarks pending. |
+| 2 | Paged KV storage | Opt-in continuous decoder integrated and benchmarked. Page-backed prefix retention and eviction pending. |
 | 3 | Scheduling | FIFO admission and continuous batching exist in engine/api.py. Token budgets, chunked prefill, fairness and traces remain. |
 | 4 | Modern architecture | DistilGPT2 supported. Add a small GQA/RoPE model and reference checks. |
 | 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
@@ -25,4 +25,6 @@ A single worker owns a preallocated tensor pool and logical block tables. Forks 
 
 The pool reports reserved tensor bytes, free and occupied blocks, references and unused slots in occupied blocks. Dense reads allocate temporary output outside the pool budget. Three CPU tests cover isolation, boundary-aligned forks, exhaustion, retry and release. The full Python regression suite passed all 51 tests.
 
-**Next task:** Integrate the allocator into continuous decoding behind an opt-in backend. Compare token IDs with dense inference through admissions, cancellations and row replacements, then measure materialization costs on CPU and MPS.
+The `KV_BACKEND=paged` server path in engine/continuous.py gathers active pages for each GPT-2 decode and stores only appended positions. All 54 Python regression tests passed, including actual scheduler cancellation/refill and concurrent HTTP token equivalence. The [CPU](../benchmarks/paged-m4-cpu.json) and [MPS](../benchmarks/paged-m4-mps.json) churn trials matched dense output. Paged median total latency was 686 ms on CPU and 442 ms on MPS versus 616 and 384 ms dense. The [benchmark protocol](../README.md#experimental-paged-kv-storage) describes sampling and gather timing.
+
+**Next task:** Connect prefix retention to pool references across request groups. Evict idle prefix blocks under pressure, preserve live references through cancellation, and measure shared-prefix utilization, fragmentation and copy-on-write costs.
