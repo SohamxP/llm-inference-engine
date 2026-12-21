@@ -12,7 +12,7 @@
 | 8 | Drain, failover & fault injection (Priority 3) | Verified graceful draining (`engine/api.py`, `engine/router.py`), pre-first-token failover, cooldown/recovery thresholds, mid-stream fault handling, and `tests/test_resilience.py`. |
 | 9 | Tracing & observability (Priority 4) | Verified zero-dependency W3C `traceparent` propagation, bounded span buffer (`engine/tracing.py`), `/traces` endpoints, router latency histograms, `monitoring/slo-alerts.yml`, and `tests/test_tracing.py`. |
 | 10 | External reference benchmarks (Priority 5) | Verified apples-to-apples Hugging Face `model.generate()` reference vs engine dense/paged on M4 MPS (`benchmarks/reference.py`, `benchmarks/reference-m4-mps.json`). vLLM/SGLang/MLX/llama.cpp not installed locally. |
-| 11 | Architecture visuals & case study (Priority 6) | Pending: trace-based visuals, engineering case study and reproducibility documentation. |
+| 11 | Architecture visuals & case study (Priority 6) | Verified `docs/CASE_STUDY.md`, `docs/REPRODUCIBILITY.md`, `benchmarks/plots.py`, and generated SVGs (`docs/goodput-curve.svg`, `docs/reference-comparison.svg`, `docs/routing-comparison.svg`). |
 
 ## Baseline evidence
 
@@ -71,8 +71,12 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 `benchmarks/reference.py` compares `engine_dense` and `engine_paged` (`ContinuousBatch`) against Hugging Face `model.generate()` on identical weights (`distilgpt2` `2290a626`), float32, MPS, prompts, and greedy decoding (`6` counter-balanced trials/mode). In [benchmarks/reference-m4-mps.json](../benchmarks/reference-m4-mps.json), all engine outputs matched HF single-request references; synchronous `hf_generate` led at `batch=1` (`115.11` vs `161.76/173.53` ms on `16x32`), while on `mixed_batch4` `engine_dense` matched total throughput (`418.71` vs `427.45` out tok/s) with lower median per-request latency (`235.61` vs `243.74` ms) and `engine_paged` reached `357.23` out tok/s. `vllm`, `sglang`, `mlx_lm`, and `llama_cpp` are unavailable in this environment and recorded as untested. [Protocol and limitations](../README.md#external-reference-benchmarks).
 
+## Architecture visuals, case study and reproducibility
+
+`benchmarks/plots.py` generates three self-contained SVG charts deterministically from archived raw JSON artifacts (`docs/goodput-curve.svg`, `docs/reference-comparison.svg`, `docs/routing-comparison.svg`) with zero plotting dependencies. `docs/CASE_STUDY.md` documents architecture and distributed-trace sequence diagrams (Mermaid), evidence-linked results, trade-offs, and disclosed limitations. `docs/REPRODUCIBILITY.md` consolidates pinned revisions, backend verification status, test commands, benchmark reproduction steps, and timing boundaries.
+
 ## Decisions and next task
 
 **Decision (2026-12-21):** Hardware-dependent CUDA/Triton profiling and kernel work are deferred until NVIDIA hardware is available. The uncommitted CUDA prep edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py` are preserved as-is.
 
-**Next task:** Implement and verify Milestone 11 (Priority 6): architecture visualizations, engineering case study and reproducibility documentation.
+**Next task:** All prioritized non-CUDA milestones (Priorities 1–6) are complete and verified. When NVIDIA hardware is available, resume Milestone 5 CUDA/Triton profiling and correctness validation using the preserved edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py`.

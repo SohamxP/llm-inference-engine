@@ -482,3 +482,9 @@ From the [archived M4 MPS run](benchmarks/reference-m4-mps.json) (`transformers 
 | `mixed_batch4` | `engine_paged` | 6 | 291.12 / 314.80 | 264.50 / 314.79 | 28.45 | 357.23 |
 
 Takeaway: at `batch=1`, synchronous `hf_generate` is ~1.4–1.6× faster because our engine synchronizes each token to support streaming, cancellation, and continuous refilling. On the mixed batch of 4 (`6:32`, `32:24`, `96:16`, `16:32`), `engine_dense` nearly matched `hf_generate` on median total throughput (`418.71` vs `427.45` out tok/s) with lower median per-request completion (`235.61` vs `243.74` ms) because shorter rows exit early; `engine_paged` trailed dense by ~15% on median throughput due to Python page-gather overhead. Limitations: EOS is disabled for fixed output lengths; HTTP/tokenization are excluded; `hf_generate` returns synchronously (no streaming/TTFT); and only 6 trials per mode were collected on a passively cooled M4.
+
+## Architecture, case study and reproducibility
+
+- [Engineering case study](docs/CASE_STUDY.md): Mermaid architecture and distributed-trace sequence diagrams, evidence-linked benchmark summary, generated SVG visualizations, trade-offs, and disclosed limitations.
+- [Reproducibility guide](docs/REPRODUCIBILITY.md): Pinned model revisions, backend verification matrix, test suites, exact benchmark reproduction commands, and timing boundaries.
+- Run `python -m benchmarks.plots` to regenerate [goodput-curve.svg](docs/goodput-curve.svg), [reference-comparison.svg](docs/reference-comparison.svg), and [routing-comparison.svg](docs/routing-comparison.svg) directly from archived raw JSON files.
