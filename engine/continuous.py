@@ -20,7 +20,7 @@ class ContinuousBatch:
         device = self.model.device
         lengths = [self.lengths[i] + 1 for i in keep]
         lengths.extend(map(len, prompts))
-        if not lengths or max(lengths) > self.model.config.n_positions:
+        if not lengths or max(lengths) > self.model.config.max_position_embeddings:
             raise ValueError("Invalid active context")
         logits = []
         caches = []

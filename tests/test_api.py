@@ -12,7 +12,7 @@ def test_queue():
     async def check():
         from types import SimpleNamespace
 
-        model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+        model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
         scheduler = api.Scheduler(model, SimpleNamespace(encode=list))
         for _ in range(16):
             scheduler.submit(api.Generation(prompt="hi"))
@@ -25,7 +25,7 @@ def test_queue():
 def test_stream(monkeypatch):
     from types import SimpleNamespace
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda ids, **kw: "ok")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
     tokens = iter([1, 2])
@@ -43,7 +43,7 @@ def test_stream(monkeypatch):
 def test_worker_recovers_after_failure(monkeypatch):
     from types import SimpleNamespace
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda ids, **kw: "")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
 
@@ -114,7 +114,7 @@ def test_metrics_lifetime_and_privacy(monkeypatch):
 
     from prometheus_client.parser import text_string_to_metric_families
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "private output")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
     monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [1])
@@ -146,7 +146,7 @@ def test_metrics_lifetime_and_privacy(monkeypatch):
 def test_request_context_boundary(limit):
     from types import SimpleNamespace
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     scheduler = api.Scheduler(model, SimpleNamespace(encode=list))
     prompt = "a" * (1024 - limit)
     scheduler.submit(api.Generation(prompt=prompt, max_new_tokens=limit))
@@ -160,7 +160,7 @@ def test_body_limit_before_tokenization(monkeypatch):
     from types import SimpleNamespace
 
     encoded = []
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=lambda p: encoded.append(p) or [1],
                                 eos_token_id=0, decode=lambda *a, **kw: "")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
@@ -186,7 +186,7 @@ def test_invalid_seed(seed):
 def test_stream_text_opt_in(monkeypatch):
     from types import SimpleNamespace
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     def decode(ids, **kwargs):
         return ["a", "a\ufffd", "a🌍"][len(ids)-1]
 
@@ -287,7 +287,7 @@ def test_kv_admission_and_bounded_bypass(monkeypatch, backend):
 def test_dense_padded_limit(monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setenv("SCHED_KV_TOKENS", "12")
-    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(n_positions=64)),
+    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(max_position_embeddings=64)),
                               SimpleNamespace(encode=list))
     with pytest.raises(HTTPException) as error:
         scheduler.submit(api.Generation(prompt="x" * 13, max_new_tokens=1))
@@ -306,7 +306,7 @@ def test_admission_policy_refill(monkeypatch, policy, first_size, after_departur
     from types import SimpleNamespace
 
     monkeypatch.setenv("SCHED_POLICY", policy)
-    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(n_positions=64)),
+    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(max_position_embeddings=64)),
                               SimpleNamespace(encode=list))
     for i in range(6):
         scheduler.submit(api.Generation(prompt=str(i), max_new_tokens=2))

@@ -11,7 +11,7 @@ def demo(monkeypatch):
     monkeypatch.setenv("PUBLIC_DEMO", "1")
     monkeypatch.setenv("PREFIX_CACHE_MIB", "64")
     monkeypatch.setattr(api.torch, "set_num_threads", lambda n: None)
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024),
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024),
                             parameters=lambda: [], device=api.torch.device("cpu"))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))

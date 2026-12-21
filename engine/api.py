@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from engine.chunked import ChunkedBatch
 from engine.continuous import ContinuousBatch
 from engine.decode import load_model
+from engine.smollm import SmolLMDecoder, load_smollm
 from engine.prefix import PrefixCache
 from engine.paged import PagedBatchStorage, PagedPrefixCache
 from engine.metrics import Metrics
@@ -55,7 +56,7 @@ class Scheduler:
         backend = os.getenv("KV_BACKEND", "dense")
         if backend not in ("dense", "paged"):
             raise ValueError("KV_BACKEND must be dense or paged")
-        self.kv_limit = int(os.getenv("SCHED_KV_TOKENS", "0"))
+        self.kv_limit = int(os.getenv("SCHED_KV_TOKENS", "2048" if isinstance(model, SmolLMDecoder) else "0"))
         if self.kv_limit < 0 or (backend == "paged" and 0 < self.kv_limit < 16):
             raise ValueError("KV capacity must be nonnegative and hold at least one page")
         self.storage = (PagedBatchStorage(model, 4, token_capacity=self.kv_limit)
@@ -93,7 +94,7 @@ class Scheduler:
             self.check_capacity()
         ids = self.tokenizer.encode(options.prompt)
         # Continuous batching trims shared padding as longer rows finish.
-        available = self.model.config.n_positions - options.max_new_tokens
+        available = self.model.config.max_position_embeddings - options.max_new_tokens
         if not ids or len(ids) > available:
             raise HTTPException(422, f"Prompt must contain 1 to {available} tokens for this output limit")
         job = Job(ids, options)
@@ -228,7 +229,14 @@ class Scheduler:
 async def lifespan(app):
     if os.getenv("PUBLIC_DEMO") == "1":
         torch.set_num_threads(2)
-    scheduler = Scheduler(*load_model())
+    selected = os.getenv("ENGINE_MODEL", "distilgpt2")
+    if selected == "distilgpt2":
+        loaded = load_model()
+    elif selected == "smollm2-135m":
+        loaded = load_smollm()
+    else:
+        raise ValueError("ENGINE_MODEL must be distilgpt2 or smollm2-135m")
+    scheduler = Scheduler(*loaded)
     app.state.scheduler = scheduler
     worker = asyncio.create_task(scheduler.run())
     try:
@@ -247,9 +255,10 @@ app = FastAPI(lifespan=lifespan, max_body_size=MAX_BODY_BYTES)
 async def engine_info():
     scheduler = app.state.scheduler
     model = scheduler.model
-    return {"model": "DistilGPT2", "device": model.device.type.upper(),
+    name = "SmolLM2-135M" if isinstance(model, SmolLMDecoder) else "DistilGPT2"
+    return {"model": name, "device": model.device.type.upper(),
             "parameters": sum(p.numel() for p in model.parameters()),
-            "context": model.config.n_positions, "public_demo": scheduler.public}
+            "context": model.config.max_position_embeddings, "public_demo": scheduler.public}
 
 
 @app.get("/health")

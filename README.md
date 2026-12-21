@@ -2,7 +2,7 @@
 
 [Open the live demo](https://inference.sohampanchal.dev/) · [API docs](https://inference.sohampanchal.dev/docs) · [Public measurements](#preliminary-public-http-measurements)
 
-A text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. Hugging Face supplies the DistilGPT2 model, tokenizer and attention implementation.
+A text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. DistilGPT2 is the default. The server also supports the pinned SmolLM2-135M decoder.
 
 [Run locally](#run-locally) · [Docker](#docker-on-cpu) · [Architecture](#architecture) · [Benchmarks](#reproduce-measurements) · [Tests](#verify-the-build)
 
@@ -151,7 +151,7 @@ One process loads one model. By default a FIFO queue holds 16 waiting requests. 
 
 Prompts allow 1–4096 characters. Each request reserves its own output budget of 1–128 tokens. The prompt token count plus `max_new_tokens` must fit the 1,024-token context. A request for one token can use 1,023 prompt tokens, the default 32 allows 992, and 128 allows 896. Invalid lengths return HTTP 422 before queue admission.
 
-Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Use the default mode only on trusted local networks.
+Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. Use the default mode only on trusted local networks.
 
 ## Token-budget scheduling
 
@@ -193,7 +193,7 @@ Reproduce with `python -m benchmarks.admission --device mps --output /tmp/admiss
 
 ## Experimental paged KV storage
 
-Set `KV_BACKEND=paged` when starting the server to store active GPT-2 sequences in 16-token pages. The default is `dense`. The scheduler reserves capacity for four full contexts (144 MiB of float32 DistilGPT2 KV). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for Hugging Face dense attention. Temporary dense tensors consume additional memory. In paged mode the prefix LRU retains references in the same pool across request groups. Its byte budget charges full pages per entry, including shared pages. Active appends can evict prefix entries early when the pool fills. Cancellation releases the active row while other owners retain their references. Public mode disables cross-request retention.
+Set `KV_BACKEND=paged` when starting the server to store active sequences in 16-token pages. The default is `dense`. The default DistilGPT2 pool holds four full contexts (144 MiB in float32). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for the model’s dense attention operation. Temporary dense tensors consume additional memory. In paged mode the prefix LRU retains references in the same pool across request groups. Its byte budget charges full pages per entry, including shared pages. Active appends can evict prefix entries early when the pool fills. Cancellation releases the active row while other owners retain their references. Public mode disables cross-request retention.
 
 The M4 churn benchmark generates 24 tokens for one long request alongside 12 shorter requests. All output IDs matched across backends. Times below are median milliseconds with observed ranges across four alternating trials per backend after warm-up. Total time includes initial prefill and group construction and excludes tokenization and HTTP. A separate instrumented pass timed 23 cache gathers, synchronizing MPS at both boundaries.
 
@@ -212,13 +212,25 @@ Four partial-tail copies moved 2,211,840 additional tensor bytes. Median / neare
 
 Run `python -m benchmarks.paged_sharing --device mps --output /tmp/paged-sharing.json` with a new output path.
 
+## Serve SmolLM2-135M
+
+Start the local server from the repository root. The loader selects MPS when available and otherwise uses CPU. The first start downloads the pinned checkpoint and tokenizer. The stock offline Docker image bundles DistilGPT2.
+
+```sh
+ENGINE_MODEL=smollm2-135m KV_BACKEND=paged python -m uvicorn engine.api:app
+```
+
+`GET /engine` reports the loaded model, device, parameter count and architectural context (8192 for SmolLM2). On the 16 GB M4, the default SmolLM2 admission limit is 2048 KV token slots across active requests. Its float32 paged pool reserves exactly 90 MiB using three KV heads per layer. Model weights, attention temporaries and runtime allocations consume additional memory. Set `SCHED_KV_TOKENS` to override the reservation limit. Explicit zero permits four full contexts and raises paged storage to 1440 MiB. The default continuous scheduler and opt-in chunked scheduler both support prefix reuse.
+
+With the checkpoint cached, run `HF_HUB_OFFLINE=1 RUN_SMOLLM_TESTS=1 python -m pytest -q tests/test_integration.py -k smollm`. Each case checks HTTP streaming, then admits a fifth request while earlier rows are still decoding. Greedy outputs match independent Hugging Face generation with full-history recomputation across both KV backends and both scheduling modes.
+
 ## SmolLM2 decoder validation
 
-The standalone decoder uses the Apache-2.0 SmolLM2-135M base checkpoint. Weights and tokenizer share the pinned revision. Hugging Face supplies projections, normalization, MLPs, embeddings and the output head. The engine applies rotary positions, builds the causal and padding mask, updates each layer's cache and maps query heads to KV heads for PyTorch attention. [Pinned model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/README.md) · [Checkpoint configuration](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/config.json)
+The decoder uses the Apache-2.0 SmolLM2-135M base checkpoint. Weights and tokenizer share the pinned revision. Hugging Face supplies projections, normalization, MLPs, embeddings and the output head. The engine applies rotary positions, builds the causal and padding mask, updates each layer's cache and maps query heads to KV heads for PyTorch attention. [Pinned model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/README.md) · [Checkpoint configuration](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/config.json)
 
 Each of 30 layers stores rotated keys and unrotated values shaped `[batch, 3, cached positions, 64]`. Nine query heads share those three KV heads. KV expands temporarily for attention. RoPE positions count valid tokens from zero per row. Causality follows physical cache columns, and the key mask hides left padding. This also supports multi-token chunks following an existing cache.
 
-Run `python -m benchmarks.smollm_check --device cpu --output /tmp/smollm-cpu.json` with a fresh output path, or select `mps` on Apple Silicon. The first run downloads the pinned checkpoint. Two unequal prompts generated eight greedy predictions each in float32. Every prediction matched an independent unpadded Hugging Face forward on the full history. Maximum absolute last-token logit differences were 0.00004244 on [CPU](benchmarks/smollm-m4-cpu.json) and 0.00002766 on [MPS](benchmarks/smollm-m4-mps.json). These checks cover short sequences. CUDA verification and serving integration are pending.
+Run `python -m benchmarks.smollm_check --device cpu --output /tmp/smollm-cpu.json` with a fresh output path, or select `mps` on Apple Silicon. The first run downloads the pinned checkpoint. Two unequal prompts generated eight greedy predictions each in float32. Every prediction matched an independent unpadded Hugging Face forward on the full history. Maximum absolute last-token logit differences were 0.00004244 on [CPU](benchmarks/smollm-m4-cpu.json) and 0.00002766 on [MPS](benchmarks/smollm-m4-mps.json). These checks cover short sequences. CUDA verification is pending.
 
 ## Reproduce measurements
 

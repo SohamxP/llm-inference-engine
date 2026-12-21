@@ -13,7 +13,7 @@ from engine import api
 def test_disconnect_releases_capacity(monkeypatch):
     from benchmarks.http import local_server
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
     release = Event()
@@ -80,7 +80,7 @@ def test_disconnect_releases_capacity(monkeypatch):
 def test_chunked_body_limit(monkeypatch):
     from benchmarks.http import local_server
 
-    model = SimpleNamespace(config=SimpleNamespace(n_positions=1024))
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
     tokenizer = SimpleNamespace(encode=list, eos_token_id=0, decode=lambda *a, **kw: "")
     monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
     monkeypatch.setattr(api.ContinuousBatch, "advance", lambda *args: [0])

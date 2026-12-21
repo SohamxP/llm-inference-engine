@@ -118,16 +118,19 @@ class PagedKVPool:
 
 
 class PagedBatchStorage:
-    """Bridge GPT-2's dense forward cache and persistent per-request pages."""
+    """Bridge the model's dense forward cache and persistent per-request pages."""
 
     def __init__(self, model, max_rows, block_size=16, *, token_capacity=0):
         config = model.config
-        blocks_per_row = (config.n_positions + block_size - 1) // block_size
+        blocks_per_row = (config.max_position_embeddings + block_size - 1) // block_size
         blocks = max_rows * blocks_per_row
         if token_capacity:
             blocks = min(blocks, token_capacity // block_size)
-        self.pool = PagedKVPool(blocks, block_size, config.n_layer,
-                                config.n_head, config.n_embd // config.n_head,
+        heads = config.num_attention_heads
+        kv_heads = getattr(config, "num_key_value_heads", heads)
+        width = getattr(config, "head_dim", None) or config.hidden_size // heads
+        self.pool = PagedKVPool(blocks, block_size, config.num_hidden_layers,
+                                kv_heads, width,
                                 dtype=model.dtype, device=model.device)
         self.prefixes = None
         self.rows = []

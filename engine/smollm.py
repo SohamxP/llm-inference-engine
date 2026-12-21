@@ -7,7 +7,8 @@ MODEL_ID = "HuggingFaceTB/SmolLM2-135M"
 REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 
 
-def load_smollm(device):
+def load_smollm(device=None):
+    device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=REVISION, padding_side="left")
     tokenizer.pad_token = tokenizer.eos_token
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32)
@@ -24,11 +25,15 @@ class SmolLMDecoder:
         self.weights = model
         self.config = config = model.config
         self.device = model.device
+        self.dtype = model.dtype
         if config.model_type != "llama" or config.rope_parameters["rope_type"] != "default":
             raise ValueError("Expected a Llama checkpoint with default RoPE")
         self.head_dim = config.head_dim
         channels = torch.arange(0, self.head_dim, 2, dtype=torch.float32, device=self.device)
         self.frequency = 1 / config.rope_parameters["rope_theta"] ** (channels / self.head_dim)
+
+    def parameters(self):
+        return self.weights.parameters()
 
     @torch.inference_mode()
     def __call__(self, input_ids, *, attention_mask=None, position_ids=None, cache=None,
