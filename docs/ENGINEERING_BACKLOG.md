@@ -9,7 +9,7 @@
 | 5 | GPU optimization | M4 paged profile and grouped single-token decode verified. Hardware-dependent CUDA/Triton work deferred until NVIDIA hardware is available (uncommitted prep in `benchmarks/paged_profile.py` and `tests/test_smollm.py` preserved). |
 | 6 | Serving benchmarks (Priority 1) | Verified open-loop arrival-rate, sustained-load, saturation and SLO goodput benchmarks (`benchmarks/load.py`) on native M4 MPS. See evidence below. |
 | 7 | Distributed replicas & routing (Priority 2) | Verified independent Uvicorn replicas (`engine/replicas.py`), load-aware HTTP router (`engine/router.py`), tests (`tests/test_router.py`), and paired CPU benchmark (`benchmarks/routing.py`). |
-| 8 | Drain, failover & fault injection (Priority 3) | Pending: graceful draining, failover, recovery and fault-injection tests. |
+| 8 | Drain, failover & fault injection (Priority 3) | Verified graceful draining (`engine/api.py`, `engine/router.py`), pre-first-token failover, cooldown/recovery thresholds, mid-stream fault handling, and `tests/test_resilience.py`. |
 | 9 | Tracing & observability (Priority 4) | Pending: distributed tracing, dashboards and SLO reporting (Prometheus metrics already exist). |
 | 10 | External reference benchmarks (Priority 5) | Pending: compatible external reference baselines. |
 | 11 | Architecture visuals & case study (Priority 6) | Pending: trace-based visuals, engineering case study and reproducibility documentation. |
@@ -59,8 +59,12 @@ The [M4 MPS arrival-rate sweep](../benchmarks/load-m4-mps.json) (1,147 offered, 
 
 The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 greedy-verified foreground requests across two counter-balanced trials, 3 direct `96:48` background requests on `replica-0`) showed `least_load` shifted dispatch from `20/18` (`round_robin`) to `16/22`, with median TTFT p95 `42.97` ms (trials `42.29 / 43.65`) vs `158.12` ms (`273.77 / 42.46`) and median E2E p95 `177.32` vs `288.00` ms. [Protocol and limitations](../README.md#independent-replicas-and-load-aware-routing).
 
+## Drain, failover and fault injection
+
+`engine/api.py` adds `Scheduler.start_drain()`, `Scheduler.drain(timeout_s)`, `POST /drain`, optional `DRAIN_TIMEOUT_S` shutdown draining, and HTTP 503 draining responses on `GET /health` and new `POST /generate` calls (with `Connection: close`) while existing jobs finish. `engine/router.py` adds `POST /replicas/{replica_id}/drain`, bounded pre-first-token failover (`ROUTER_MAX_FAILOVERS`, `X-Failover-Count`, `llm_router_failovers_total`), `llm_router_replica_draining`, anti-flapping cooldown and consecutive-success recovery (`ROUTER_COOLDOWN_S`, `ROUTER_RECOVERY_THRESHOLD`), and safe mid-stream error termination without duplicate tokens. Verified by `tests/test_resilience.py`, including abrupt `SIGTERM` kill failover against a real 2-replica DistilGPT2 CPU cluster.
+
 ## Decisions and next task
 
 **Decision (2026-12-21):** Hardware-dependent CUDA/Triton profiling and kernel work are deferred until NVIDIA hardware is available. The uncommitted CUDA prep edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py` are preserved as-is.
 
-**Next task:** Implement and verify Milestone 8 (Priority 3): graceful draining, failover, recovery and fault-injection tests.
+**Next task:** Implement and verify Milestone 9 (Priority 4): distributed tracing and observability.

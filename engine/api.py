@@ -77,7 +77,17 @@ class Scheduler:
         self.waiting = OrderedDict()
         self.ready = asyncio.Event()
         self.active = 0
+        self.draining = False
         self.metrics = Metrics(self)
+
+    def start_drain(self):
+        self.draining = True
+
+    async def drain(self, timeout_s: float):
+        self.start_drain()
+        deadline = perf_counter() + timeout_s
+        while (self.active or self.waiting) and perf_counter() < deadline:
+            await asyncio.sleep(0.05)
 
     def check_capacity(self):
         # Shared by all clients and stream formats in this single-worker demo.
@@ -90,6 +100,9 @@ class Scheduler:
         self.admissions.append(now)
 
     def submit(self, options):
+        if self.draining:
+            self.metrics.outcomes.labels("rejected").inc()
+            raise HTTPException(503, "Server draining", headers={"Connection": "close"})
         if self.public:
             self.check_capacity()
         ids = self.tokenizer.encode(options.prompt)
@@ -242,6 +255,9 @@ async def lifespan(app):
     try:
         yield
     finally:
+        drain_s = float(os.getenv("DRAIN_TIMEOUT_S", "0"))
+        if drain_s > 0:
+            await scheduler.drain(drain_s)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
@@ -264,7 +280,19 @@ async def engine_info():
 @app.get("/health")
 async def health():
     scheduler = app.state.scheduler
+    if scheduler.draining:
+        return JSONResponse(
+            status_code=503,
+            content={"queued": len(scheduler.waiting), "active": scheduler.active, "draining": True},
+        )
     return {"queued": len(scheduler.waiting), "active": scheduler.active}
+
+
+@app.post("/drain")
+async def drain_endpoint():
+    scheduler = app.state.scheduler
+    scheduler.start_drain()
+    return {"draining": True, "queued": len(scheduler.waiting), "active": scheduler.active}
 
 
 @app.get("/metrics", response_class=Response)
