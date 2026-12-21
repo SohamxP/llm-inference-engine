@@ -447,3 +447,13 @@ From the [archived 2-replica CPU run](benchmarks/routing-m4-cpu.json) (all 76 fo
 - **Cooldown and recovery threshold:** `ROUTER_COOLDOWN_S` (default `0.0`) and `ROUTER_RECOVERY_THRESHOLD` (default `1`) keep failed replicas out of rotation until cooldown expires and consecutive `/health` checks succeed, preventing flapping.
 
 `tests/test_resilience.py` exercises graceful replica drain, router drain with live stream completion, stale-state 503 draining failover, cooldown/recovery-threshold anti-flapping, mid-stream drop without duplicate tokens, and abrupt `SIGTERM` termination of a real DistilGPT2 CPU replica subprocess behind the router.
+
+## Distributed tracing and observability
+
+`engine/tracing.py` implements zero-dependency W3C Trace Context (`traceparent` / `X-Trace-Id`) propagation and a thread-safe bounded span ring buffer (`TRACE_MAX_SPANS`, default `512`, optional `TRACE_JSONL_PATH` export). Prompts, generated text, token IDs, and client identifiers are never recorded in span attributes or metric labels.
+
+- **Router (`engine/router.py`):** Emits `router.generate` spans (`policy`, `replica`, `failovers`, `status_code`, `outcome`, `ttft_ms`), forwards a child `traceparent` to the selected replica, returns `traceparent` and `X-Trace-Id` headers, exposes `GET /traces?trace_id=...&limit=...`, and exports `llm_router_ttft_seconds` and `llm_router_request_seconds` histograms.
+- **Replica (`engine/api.py`):** Links incoming `traceparent` headers to `replica.generate` spans (`kv_backend`, `policy`, `prompt_tokens`, `output_tokens`, `queue_ms`, `ttft_ms`, `bypasses`, `outcome`) and exposes `GET /traces?trace_id=...&limit=...`.
+- **Alerting and recording rules (`monitoring/slo-alerts.yml`):** Adds Prometheus recording rules for error/rejection ratio and p95 TTFT (`llm:request_error_ratio:5m`, `llm:ttft_p95_seconds:5m`, `llm:router_ttft_p95_seconds:5m`) plus alerts for `NoHealthyReplicas`, `HighRejectionRate`, `HighTTFTLatency`, and `FrequentRouterFailovers`, linked from `monitoring/prometheus.yml`.
+
+`tests/test_tracing.py` verifies W3C parsing/fallback, bounded eviction, YAML rule parsing, parent-child `router.generate` → `replica.generate` trace correlation over loopback HTTP, prompt redaction, and router latency histograms.
