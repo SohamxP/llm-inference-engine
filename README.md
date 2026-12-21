@@ -212,6 +212,14 @@ Four partial-tail copies moved 2,211,840 additional tensor bytes. Median / neare
 
 Run `python -m benchmarks.paged_sharing --device mps --output /tmp/paged-sharing.json` with a new output path.
 
+## SmolLM2 decoder validation
+
+The standalone decoder uses the Apache-2.0 SmolLM2-135M base checkpoint. Weights and tokenizer share the pinned revision. Hugging Face supplies projections, normalization, MLPs, embeddings and the output head. The engine applies rotary positions, builds the causal and padding mask, updates each layer's cache and maps query heads to KV heads for PyTorch attention. [Pinned model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/README.md) · [Checkpoint configuration](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/config.json)
+
+Each of 30 layers stores rotated keys and unrotated values shaped `[batch, 3, cached positions, 64]`. Nine query heads share those three KV heads. KV expands temporarily for attention. RoPE positions count valid tokens from zero per row. Causality follows physical cache columns, and the key mask hides left padding. This also supports multi-token chunks following an existing cache.
+
+Run `python -m benchmarks.smollm_check --device cpu --output /tmp/smollm-cpu.json` with a fresh output path, or select `mps` on Apple Silicon. The first run downloads the pinned checkpoint. Two unequal prompts generated eight greedy predictions each in float32. Every prediction matched an independent unpadded Hugging Face forward on the full history. Maximum absolute last-token logit differences were 0.00004244 on [CPU](benchmarks/smollm-m4-cpu.json) and 0.00002766 on [MPS](benchmarks/smollm-m4-mps.json). These checks cover short sequences. CUDA verification and serving integration are pending.
+
 ## Reproduce measurements
 
 ```sh

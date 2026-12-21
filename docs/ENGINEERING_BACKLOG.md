@@ -5,7 +5,7 @@
 | 1 | Reproducible baseline | Verified dense KV on native MPS. See evidence below. |
 | 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
 | 3 | Scheduling | Verified KV-aware admission, bounded bypass, token budgets and four scheduling policies under mixed arrivals. |
-| 4 | Modern architecture | DistilGPT2 supported. Add a small GQA/RoPE model and reference checks. |
+| 4 | Modern architecture | Standalone SmolLM2-135M GQA/RoPE decoding verified on CPU and MPS. Serving integration pending. |
 | 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
 | 6 | Serving benchmarks | benchmarks/http.py covers loopback bursts. Add arrival-rate, sustained load, goodput and compatible external baselines. |
 | 7 | Distributed serving | Implement independent replicas, routing, drain, recovery and failover tests. |
@@ -35,4 +35,8 @@ Paged prefix entries now hold reference-counted block tables in the scheduler-ow
 
 KV reservations account for padding or page rounding, with a two-admission bypass limit for a blocked waiter. [Mixed-arrival protocol and results](../README.md#kv-capacity-and-waiting-request-fairness) compare all four policies, including overload and cancellation. Continuous completed 156 of 176 offered requests across four trials. Twelve were rejected and eight cancelled. All 66 Python regression tests passed.
 
-**Next task:** Select and pin a small openly licensed GQA/RoPE model, map its KV layout and position semantics, and verify a custom decode path against Hugging Face before enabling it in the server.
+## Modern architecture
+
+`engine/smollm.py` loads pinned pretrained weights and implements grouped-query attention and rotary positions with compact cached KV heads. The [validation protocol and raw results](../README.md#smollm2-decoder-validation) cover real checkpoint logits and greedy predictions on CPU and MPS. A tiny offline Llama fixture checks multi-token cache updates, left padding and the context boundary. Full regression suite: 67 passed.
+
+**Next task:** Add opt-in SmolLM2 serving. Derive context limits and paged pool geometry from the model configuration, bound memory on the M4, and verify continuous and chunked decoding against independent generation through row turnover and prefix reuse.
