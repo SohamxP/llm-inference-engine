@@ -457,3 +457,28 @@ From the [archived 2-replica CPU run](benchmarks/routing-m4-cpu.json) (all 76 fo
 - **Alerting and recording rules (`monitoring/slo-alerts.yml`):** Adds Prometheus recording rules for error/rejection ratio and p95 TTFT (`llm:request_error_ratio:5m`, `llm:ttft_p95_seconds:5m`, `llm:router_ttft_p95_seconds:5m`) plus alerts for `NoHealthyReplicas`, `HighRejectionRate`, `HighTTFTLatency`, and `FrequentRouterFailovers`, linked from `monitoring/prometheus.yml`.
 
 `tests/test_tracing.py` verifies W3C parsing/fallback, bounded eviction, YAML rule parsing, parent-child `router.generate` → `replica.generate` trace correlation over loopback HTTP, prompt redaction, and router latency histograms.
+
+## External reference benchmarks
+
+`benchmarks/reference.py` compares our dense and paged `ContinuousBatch` decoders against the independent Hugging Face `transformers` `model.generate()` reference on matched model weights (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`), dtype (`torch.float32`), device, prompts, output lengths, and greedy decoding (`do_sample=False`), with warm-up, counter-balanced trial order, and MPS synchronization at timing boundaries. External engines not installed in this environment (`vllm`, `sglang`, `mlx_lm`, `llama_cpp`) are recorded as unavailable rather than estimated; `benchmarks/load.py --server-url` can measure any compatible external HTTP server when available.
+
+```sh
+HF_HUB_OFFLINE=1 python -m benchmarks.reference --device mps --trials 6 --output /tmp/reference-m4-mps.json
+python -m benchmarks.reference --summarize benchmarks/reference-m4-mps.json
+```
+
+From the [archived M4 MPS run](benchmarks/reference-m4-mps.json) (`transformers 5.27.0`, `torch 2.15.0`, 6 trials/mode after warm-up; `engine_dense` and `engine_paged` matched Hugging Face single-request greedy outputs on every workload and trial):
+
+| Workload | Mode | Trials | Total p50 / p95 ms | Req p50 / p95 ms | First p50 ms | Out tok/s |
+|:---|:---|---:|---:|---:|---:|---:|
+| `single_16x32` | `hf_generate` | 6 | 115.11 / 119.72 | 115.11 / 119.72 | n/a | 277.99 |
+| `single_16x32` | `engine_dense` | 6 | 161.76 / 216.08 | 161.75 / 216.07 | 6.99 | 197.88 |
+| `single_16x32` | `engine_paged` | 6 | 173.53 / 187.71 | 173.53 / 187.71 | 6.58 | 184.85 |
+| `single_192x32` | `hf_generate` | 6 | 129.92 / 153.85 | 129.92 / 153.85 | n/a | 246.34 |
+| `single_192x32` | `engine_dense` | 6 | 188.71 / 227.62 | 188.71 / 227.61 | 14.07 | 169.93 |
+| `single_192x32` | `engine_paged` | 6 | 206.90 / 255.47 | 206.89 / 255.47 | 13.66 | 154.85 |
+| `mixed_batch4` | `hf_generate` | 6 | 243.74 / 260.12 | 243.74 / 260.12 | n/a | 427.45 |
+| `mixed_batch4` | `engine_dense` | 6 | 248.52 / 391.73 | 235.61 / 391.73 | 28.08 | 418.71 |
+| `mixed_batch4` | `engine_paged` | 6 | 291.12 / 314.80 | 264.50 / 314.79 | 28.45 | 357.23 |
+
+Takeaway: at `batch=1`, synchronous `hf_generate` is ~1.4–1.6× faster because our engine synchronizes each token to support streaming, cancellation, and continuous refilling. On the mixed batch of 4 (`6:32`, `32:24`, `96:16`, `16:32`), `engine_dense` nearly matched `hf_generate` on median total throughput (`418.71` vs `427.45` out tok/s) with lower median per-request completion (`235.61` vs `243.74` ms) because shorter rows exit early; `engine_paged` trailed dense by ~15% on median throughput due to Python page-gather overhead. Limitations: EOS is disabled for fixed output lengths; HTTP/tokenization are excluded; `hf_generate` returns synchronously (no streaming/TTFT); and only 6 trials per mode were collected on a passively cooled M4.

@@ -11,7 +11,7 @@
 | 7 | Distributed replicas & routing (Priority 2) | Verified independent Uvicorn replicas (`engine/replicas.py`), load-aware HTTP router (`engine/router.py`), tests (`tests/test_router.py`), and paired CPU benchmark (`benchmarks/routing.py`). |
 | 8 | Drain, failover & fault injection (Priority 3) | Verified graceful draining (`engine/api.py`, `engine/router.py`), pre-first-token failover, cooldown/recovery thresholds, mid-stream fault handling, and `tests/test_resilience.py`. |
 | 9 | Tracing & observability (Priority 4) | Verified zero-dependency W3C `traceparent` propagation, bounded span buffer (`engine/tracing.py`), `/traces` endpoints, router latency histograms, `monitoring/slo-alerts.yml`, and `tests/test_tracing.py`. |
-| 10 | External reference benchmarks (Priority 5) | Pending: compatible external reference baselines. |
+| 10 | External reference benchmarks (Priority 5) | Verified apples-to-apples Hugging Face `model.generate()` reference vs engine dense/paged on M4 MPS (`benchmarks/reference.py`, `benchmarks/reference-m4-mps.json`). vLLM/SGLang/MLX/llama.cpp not installed locally. |
 | 11 | Architecture visuals & case study (Priority 6) | Pending: trace-based visuals, engineering case study and reproducibility documentation. |
 
 ## Baseline evidence
@@ -67,8 +67,12 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 `engine/tracing.py` implements zero-dependency W3C `traceparent` propagation and a thread-safe bounded span ring buffer (`TRACE_MAX_SPANS`, optional `TRACE_JSONL_PATH`). `engine/router.py` and `engine/api.py` correlate parent-child `router.generate` → `replica.generate` spans (recording `queue_ms`, `ttft_ms`, `output_tokens`, `replica`, `failovers`, `outcome` with zero prompt/PII data), echo `traceparent` / `X-Trace-Id`, and expose `GET /traces`. Router exports `llm_router_ttft_seconds` and `llm_router_request_seconds` histograms. `monitoring/slo-alerts.yml` defines Prometheus SLO recording and alert rules linked from `monitoring/prometheus.yml`. Verified by `tests/test_tracing.py`.
 
+## External reference benchmarks
+
+`benchmarks/reference.py` compares `engine_dense` and `engine_paged` (`ContinuousBatch`) against Hugging Face `model.generate()` on identical weights (`distilgpt2` `2290a626`), float32, MPS, prompts, and greedy decoding (`6` counter-balanced trials/mode). In [benchmarks/reference-m4-mps.json](../benchmarks/reference-m4-mps.json), all engine outputs matched HF single-request references; synchronous `hf_generate` led at `batch=1` (`115.11` vs `161.76/173.53` ms on `16x32`), while on `mixed_batch4` `engine_dense` matched total throughput (`418.71` vs `427.45` out tok/s) with lower median per-request latency (`235.61` vs `243.74` ms) and `engine_paged` reached `357.23` out tok/s. `vllm`, `sglang`, `mlx_lm`, and `llama_cpp` are unavailable in this environment and recorded as untested. [Protocol and limitations](../README.md#external-reference-benchmarks).
+
 ## Decisions and next task
 
 **Decision (2026-12-21):** Hardware-dependent CUDA/Triton profiling and kernel work are deferred until NVIDIA hardware is available. The uncommitted CUDA prep edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py` are preserved as-is.
 
-**Next task:** Implement and verify Milestone 10 (Priority 5): compatible external reference benchmarks.
+**Next task:** Implement and verify Milestone 11 (Priority 6): architecture visualizations, engineering case study and reproducibility documentation.
