@@ -1,5 +1,13 @@
+rule_files:
+  - slo-alerts.yml
+
 scrape_configs:
   - job_name: llm-inference
     scrape_interval: 5s
     static_configs:
       - targets: ["127.0.0.1:8000"]
+  # Uncomment when running engine/router.py in front of replicas:
+  # - job_name: llm-router
+  #   scrape_interval: 5s
+  #   static_configs:
+  #     - targets: ["127.0.0.1:8080"]

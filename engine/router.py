@@ -10,10 +10,11 @@ from time import perf_counter
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 
 from engine.api import MAX_BODY_BYTES, Generation
+from engine.tracing import SpanBuffer, start_context
 
 VALID_POLICIES = ("round_robin", "least_inflight", "least_load", "p2c")
 
@@ -93,6 +94,16 @@ class RouterMetrics:
             "Requests retried on another replica before first token",
             registry=self.registry,
         )
+        self.ttft = Histogram(
+            "llm_router_ttft_seconds",
+            "Router receive to first upstream token event",
+            registry=self.registry,
+        )
+        self.duration = Histogram(
+            "llm_router_request_seconds",
+            "Router receive to terminal response event",
+            registry=self.registry,
+        )
 
     def collect(self):
         healthy = sum(1 for r in self.router.replicas if r.healthy and not r.draining)
@@ -170,6 +181,7 @@ class ReplicaRouter:
         ]
         self._cursor = 0
         self.metrics = RouterMetrics(self)
+        self.spans = SpanBuffer()
 
     def healthy_replicas(self, exclude: set[str] | None = None) -> list[ReplicaState]:
         return [
@@ -372,8 +384,24 @@ def create_router_app(
         data = generate_latest(router.metrics.registry)
         return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST})
 
+    @app.get("/traces")
+    async def traces(trace_id: str | None = None, limit: int = 100):
+        return {"spans": router.spans.recent(trace_id=trace_id, limit=limit)}
+
     @app.post("/generate")
     async def generate(options: Generation, request: Request, stream_text: bool = False):
+        started = perf_counter()
+        trace_ctx = start_context(request.headers.get("traceparent"))
+        span = router.spans.new_span(
+            trace_ctx,
+            name="router.generate",
+            service="router",
+            attributes={"policy": router.policy, "stream_text": stream_text},
+        )
+        trace_headers = {
+            "traceparent": trace_ctx.to_traceparent(),
+            "X-Trace-Id": trace_ctx.trace_id,
+        }
         client: httpx.AsyncClient = app.state.client
         params = {"stream_text": "true"} if stream_text else None
         payload = options.model_dump()
@@ -386,18 +414,31 @@ def create_router_app(
             if replica is None:
                 if last_failure is not None:
                     status_code, content, resp_headers = last_failure
+                    span.finish(status="error", attributes={"status_code": status_code, "failovers": failovers, "outcome": "error"})
+                    router.spans.record(span)
                     return JSONResponse(status_code=status_code, content=content, headers=resp_headers)
                 router.metrics.no_replica.inc()
-                raise HTTPException(503, "No healthy inference replicas")
+                span.finish(status="error", attributes={"status_code": 503, "failovers": failovers, "outcome": "no_replica"})
+                router.spans.record(span)
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "No healthy inference replicas"},
+                    headers=trace_headers,
+                )
 
             tried.add(replica.replica_id)
             replica.inflight += 1
             replica.dispatched += 1
-            headers = {"X-Replica-Id": replica.replica_id, "X-Failover-Count": str(failovers)}
+            headers = {
+                "X-Replica-Id": replica.replica_id,
+                "X-Failover-Count": str(failovers),
+                **trace_headers,
+            }
+            upstream_headers = {"traceparent": trace_ctx.to_traceparent()}
 
             try:
                 upstream_req = client.build_request(
-                    "POST", f"{replica.url}/generate", json=payload, params=params
+                    "POST", f"{replica.url}/generate", json=payload, params=params, headers=upstream_headers
                 )
                 upstream = await client.send(upstream_req, stream=True)
             except httpx.HTTPError as exc:
@@ -409,6 +450,8 @@ def create_router_app(
                     replica.failovers += 1
                     router.metrics.failovers.inc()
                     continue
+                span.finish(status="error", attributes={"replica": replica.replica_id, "status_code": 502, "failovers": failovers, "outcome": "error"})
+                router.spans.record(span)
                 return JSONResponse(status_code=502, content=last_failure[1], headers=headers)
 
             if upstream.status_code != 200:
@@ -447,6 +490,8 @@ def create_router_app(
                     replica.failovers += 1
                     router.metrics.failovers.inc()
                     continue
+                span.finish(status="error", attributes={"replica": replica.replica_id, "status_code": upstream.status_code, "failovers": failovers, "outcome": "rejected" if upstream.status_code in (429, 503) else "error"})
+                router.spans.record(span)
                 return JSONResponse(status_code=upstream.status_code, content=content, headers=resp_headers)
 
             break
@@ -454,6 +499,7 @@ def create_router_app(
         async def relay():
             outcome = "cancelled"
             sent_any = False
+            ttft_ms = None
             try:
                 async for line in upstream.aiter_lines():
                     if await request.is_disconnected():
@@ -464,6 +510,10 @@ def create_router_app(
                         event = json.loads(line)
                     except ValueError:
                         event = None
+                    if not sent_any:
+                        elapsed = perf_counter() - started
+                        ttft_ms = round(elapsed * 1000.0, 3)
+                        router.metrics.ttft.observe(elapsed)
                     sent_any = True
                     yield line + "\n"
                     if event is not None:
@@ -483,11 +533,23 @@ def create_router_app(
             finally:
                 await upstream.aclose()
                 replica.inflight -= 1
+                total = perf_counter() - started
+                router.metrics.duration.observe(total)
                 if outcome == "complete":
                     replica.completed += 1
                 elif outcome == "error":
                     replica.errors += 1
                 router.metrics.requests.labels(replica.replica_id, outcome).inc()
+                attrs = {
+                    "replica": replica.replica_id,
+                    "status_code": 200,
+                    "failovers": failovers,
+                    "outcome": outcome,
+                }
+                if ttft_ms is not None:
+                    attrs["ttft_ms"] = ttft_ms
+                span.finish(status="error" if outcome == "error" else "ok", attributes=attrs)
+                router.spans.record(span)
 
         return StreamingResponse(relay(), media_type="application/x-ndjson", headers=headers)
 

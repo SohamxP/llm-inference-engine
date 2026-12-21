@@ -25,6 +25,7 @@ from engine.smollm import SmolLMDecoder, load_smollm
 from engine.prefix import PrefixCache
 from engine.paged import PagedBatchStorage, PagedPrefixCache
 from engine.metrics import Metrics
+from engine.tracing import SpanBuffer, TraceContext, start_context
 
 
 class Generation(BaseModel):
@@ -46,6 +47,9 @@ class Job:
     generated: list[int] = field(default_factory=list)
     events: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(129))
     cancelled: Event = field(default_factory=Event)
+    first_token_at: float | None = None
+    outcome: str | None = None
+    trace_ctx: TraceContext | None = None
 
 
 class Scheduler:
@@ -79,6 +83,7 @@ class Scheduler:
         self.active = 0
         self.draining = False
         self.metrics = Metrics(self)
+        self.spans = SpanBuffer()
 
     def start_drain(self):
         self.draining = True
@@ -99,7 +104,7 @@ class Scheduler:
             raise HTTPException(429, "Public demo busy", headers={"Retry-After": str(retry)})
         self.admissions.append(now)
 
-    def submit(self, options):
+    def submit(self, options, trace_ctx: TraceContext | None = None):
         if self.draining:
             self.metrics.outcomes.labels("rejected").inc()
             raise HTTPException(503, "Server draining", headers={"Connection": "close"})
@@ -110,7 +115,7 @@ class Scheduler:
         available = self.model.config.max_position_embeddings - options.max_new_tokens
         if not ids or len(ids) > available:
             raise HTTPException(422, f"Prompt must contain 1 to {available} tokens for this output limit")
-        job = Job(ids, options)
+        job = Job(ids, options, trace_ctx=trace_ctx)
         if self.kv_limit and self.reserved_slots([job]) > self.kv_limit:
             self.metrics.outcomes.labels("rejected").inc()
             raise HTTPException(422, "Request exceeds KV capacity")
@@ -159,6 +164,7 @@ class Scheduler:
         if job.finished:
             return
         job.finished = True
+        job.outcome = outcome
         self.metrics.outcomes.labels(outcome).inc()
         if outcome in ("eos", "length"):
             self.metrics.duration.observe(perf_counter() - job.admitted)
@@ -226,7 +232,8 @@ class Scheduler:
                     job.events.put_nowait(event)
                     self.metrics.tokens.inc()
                     if len(job.generated) == 1:
-                        self.metrics.first.observe(perf_counter() - job.admitted)
+                        job.first_token_at = perf_counter()
+                        self.metrics.first.observe(job.first_token_at - job.admitted)
                     if reason:
                         self.finish(job, reason)
             except Exception:
@@ -301,6 +308,11 @@ async def metrics():
     return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST})
 
 
+@app.get("/traces")
+async def traces(trace_id: str | None = None, limit: int = 100):
+    return {"spans": app.state.scheduler.spans.recent(trace_id=trace_id, limit=limit)}
+
+
 @app.get("/cache")
 async def cache_stats():
     cache = app.state.scheduler.prefixes
@@ -317,10 +329,36 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 @app.post("/generate")
 async def generate(options: Generation, request: Request, stream_text: bool = False):
     scheduler = app.state.scheduler
-    job = scheduler.submit(options)
+    trace_ctx = start_context(request.headers.get("traceparent"))
+    span = scheduler.spans.new_span(
+        trace_ctx,
+        name="replica.generate",
+        service="replica",
+        attributes={
+            "kv_backend": "paged" if scheduler.storage else "dense",
+            "policy": scheduler.policy,
+            "stream_text": stream_text,
+        },
+    )
+    try:
+        job = scheduler.submit(options, trace_ctx=trace_ctx)
+    except HTTPException as exc:
+        span.finish(
+            status="error",
+            attributes={"status_code": exc.status_code, "outcome": "rejected"},
+        )
+        scheduler.spans.record(span)
+        raise
+
+    span.attributes["prompt_tokens"] = len(job.ids)
+    response_headers = {
+        "traceparent": trace_ctx.to_traceparent(),
+        "X-Trace-Id": trace_ctx.trace_id,
+    }
 
     async def events():
         tokens = []
+        status = "ok"
         try:
             while not await request.is_disconnected():
                 try:
@@ -332,13 +370,26 @@ async def generate(options: Generation, request: Request, stream_text: bool = Fa
                     # A byte-level token can end inside a Unicode character.
                     text = scheduler.tokenizer.decode(tokens, skip_special_tokens=True)
                     event["text"] = text.rstrip("\ufffd")
+                if "error" in event:
+                    status = "error"
                 yield json.dumps(event) + "\n"
                 if event.get("finish_reason") or "error" in event:
                     return
         finally:
             scheduler.cancel(job)
+            attrs = {
+                "output_tokens": len(job.generated),
+                "outcome": job.outcome or "cancelled",
+                "bypasses": job.bypasses,
+            }
+            if job.started is not None:
+                attrs["queue_ms"] = round((job.started - job.admitted) * 1000.0, 3)
+            if job.first_token_at is not None:
+                attrs["ttft_ms"] = round((job.first_token_at - job.admitted) * 1000.0, 3)
+            span.finish(status=status, attributes=attrs)
+            scheduler.spans.record(span)
 
-    return StreamingResponse(events(), media_type="application/x-ndjson")
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=response_headers)
 
 
 frontend = Path(__file__).resolve().parent.parent / "frontend" / "dist"
