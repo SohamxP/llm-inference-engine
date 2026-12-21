@@ -298,6 +298,8 @@ async def health():
 @app.post("/drain")
 async def drain_endpoint():
     scheduler = app.state.scheduler
+    if scheduler.public:
+        raise HTTPException(404, "Not found")
     scheduler.start_drain()
     return {"draining": True, "queued": len(scheduler.waiting), "active": scheduler.active}
 
@@ -310,6 +312,8 @@ async def metrics():
 
 @app.get("/traces")
 async def traces(trace_id: str | None = None, limit: int = 100):
+    if app.state.scheduler.public:
+        raise HTTPException(404, "Not found")
     return {"spans": app.state.scheduler.spans.recent(trace_id=trace_id, limit=limit)}
 
 

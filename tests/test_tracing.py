@@ -122,3 +122,29 @@ def test_end_to_end_trace_correlation_router_to_replica(monkeypatch):
                     assert "llm_router_request_seconds_count 1.0" in metrics
 
     asyncio.run(check())
+
+
+@pytest.mark.skipif(not os.getenv("RUN_HTTP_TESTS"), reason="requires a loopback socket")
+def test_admin_and_trace_endpoints_disabled_in_public_demo(monkeypatch):
+    model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=1024))
+    tokenizer = SimpleNamespace(encode=lambda s: [1], eos_token_id=99, decode=lambda *a, **kw: "ok")
+    monkeypatch.setattr(api, "load_model", lambda: (model, tokenizer))
+    monkeypatch.setenv("PUBLIC_DEMO", "1")
+    monkeypatch.setenv("KV_BACKEND", "dense")
+    monkeypatch.setenv("PREFIX_CACHE_MIB", "0")
+
+    async def check():
+        async with serve_app(api.app) as replica_url:
+            router_app = create_router_app([replica_url], public_demo=True, poll_interval_s=60.0)
+            async with serve_app(router_app) as router_url:
+                async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                    assert (await client.post(f"{replica_url}/drain")).status_code == 404
+                    assert (await client.get(f"{replica_url}/traces")).status_code == 404
+                    assert (await client.post(f"{router_url}/replicas/replica-0/drain")).status_code == 404
+                    assert (await client.get(f"{router_url}/traces")).status_code == 404
+                    assert (await client.get(f"{router_url}/replicas")).status_code == 404
+                    # Public health endpoint remains available.
+                    assert (await client.get(f"{replica_url}/health")).status_code == 200
+                    assert (await client.get(f"{router_url}/health")).status_code == 200
+
+    asyncio.run(check())

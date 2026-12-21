@@ -154,6 +154,7 @@ class ReplicaRouter:
         max_failovers: int = 1,
         failure_cooldown_s: float = 0.0,
         recovery_threshold: int = 1,
+        public_demo: bool = False,
         seed: int | None = None,
     ):
         urls = [u.strip().rstrip("/") for u in replica_urls if u.strip()]
@@ -174,6 +175,7 @@ class ReplicaRouter:
         self.max_failovers = max_failovers
         self.failure_cooldown_s = failure_cooldown_s
         self.recovery_threshold = recovery_threshold
+        self.public = public_demo
         self.rng = random.Random(seed)
         self.replicas = [
             ReplicaState(replica_id=f"replica-{i}", url=url)
@@ -286,6 +288,7 @@ def create_router_app(
     max_failovers: int = 1,
     failure_cooldown_s: float = 0.0,
     recovery_threshold: int = 1,
+    public_demo: bool = False,
     seed: int | None = None,
 ) -> FastAPI:
     router = ReplicaRouter(
@@ -297,6 +300,7 @@ def create_router_app(
         max_failovers=max_failovers,
         failure_cooldown_s=failure_cooldown_s,
         recovery_threshold=recovery_threshold,
+        public_demo=public_demo,
         seed=seed,
     )
 
@@ -334,6 +338,8 @@ def create_router_app(
 
     @app.get("/replicas")
     async def replicas():
+        if router.public:
+            raise HTTPException(404, "Not found")
         return {
             "routing_policy": router.policy,
             "replicas": [r.as_dict() for r in router.replicas],
@@ -341,6 +347,8 @@ def create_router_app(
 
     @app.post("/replicas/{replica_id}/drain")
     async def drain_replica(replica_id: str):
+        if router.public:
+            raise HTTPException(404, "Not found")
         replica = router.get_replica(replica_id)
         if replica is None:
             raise HTTPException(404, f"Unknown replica {replica_id}")
@@ -386,6 +394,8 @@ def create_router_app(
 
     @app.get("/traces")
     async def traces(trace_id: str | None = None, limit: int = 100):
+        if router.public:
+            raise HTTPException(404, "Not found")
         return {"spans": router.spans.recent(trace_id=trace_id, limit=limit)}
 
     @app.post("/generate")
@@ -564,6 +574,7 @@ def create_app_from_env() -> FastAPI:
     max_failovers = int(os.getenv("ROUTER_MAX_FAILOVERS", "1"))
     failure_cooldown_s = float(os.getenv("ROUTER_COOLDOWN_S", "0.0"))
     recovery_threshold = int(os.getenv("ROUTER_RECOVERY_THRESHOLD", "1"))
+    public_demo = os.getenv("PUBLIC_DEMO") == "1"
     return create_router_app(
         replica_urls=urls,
         policy=policy,
@@ -572,4 +583,5 @@ def create_app_from_env() -> FastAPI:
         max_failovers=max_failovers,
         failure_cooldown_s=failure_cooldown_s,
         recovery_threshold=recovery_threshold,
+        public_demo=public_demo,
     )
