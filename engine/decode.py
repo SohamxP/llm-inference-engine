@@ -1,9 +1,11 @@
+import os
+
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 def load_model(device=None, *, revision=None):
-    device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
+    device = device or os.getenv("ENGINE_DEVICE") or ("mps" if torch.backends.mps.is_available() else "cpu")
     tokenizer = AutoTokenizer.from_pretrained("distilgpt2", padding_side="left", revision=revision)
     tokenizer.pad_token = tokenizer.eos_token
     model = AutoModelForCausalLM.from_pretrained("distilgpt2", revision=revision).to(device).eval()
