@@ -14,7 +14,7 @@ On an M4 MacBook Air using MPS and float32 DistilGPT2, the biggest gains depende
 
 | Change | Workload | Before | After |
 |---|---|---:|---:|
-| [Reuse KV tensors](#reproduce-measurements) | Median time to generate 32 tokens after a 192-token prompt | 730 ms | 159 ms |
+| [Reuse KV tensors](#reproduce-measurements) | Median time to generate 32 tokens after a 192-token prompt | 713 ms | 159 ms |
 | [Batch four prompts](#reproduce-measurements) | Median aggregate generation throughput | 201 tok/s | 603 tok/s |
 | [Refill slots between tokens](#continuous-batching) | Median request completion in a mixed burst of eight | 371 ms | 134 ms |
 
@@ -157,10 +157,12 @@ Left padding aligns the last real token in each prompt. Attention masks hide pad
 
 ```sh
 python learning/07_pretrained_inference.py
-python -m benchmarks.cache --device mps --runs 10
+python -m benchmarks.cache --device mps --runs 10 --output /tmp/cache-rerun.json
 python -m benchmarks.cache --device cpu --runs 3
 python -m benchmarks.batch
 ```
+
+The [paired MPS samples and environment](benchmarks/cache-m4-mps.json) support the cache table below. Other local benchmark summaries are historical measurements without archived per-run samples.
 
 Apple M4 MacBook Air, float32 DistilGPT2, 81,912,576 parameters (312.47 MiB of weights). The original six-token baseline generated 32 tokens beginning with “ not yet clear.” followed by newlines. One MPS run measured 8.34 ms to first token, 469 ms total and 68.25 tokens/s.
 
@@ -168,12 +170,12 @@ The paired benchmark repeats the six-token prompt 1, 8 or 32 times, warms each m
 
 | MPS prompt tokens | Cache | First token ms | Decode ms/token | Total ms | p95 total ms | Tokens/s |
 |---:|:---|---:|---:|---:|---:|---:|
-| 6 | off | 6.71 | 10.24 | 324.32 | 536.20 | 98.68 |
-| 6 | on | 7.30 | 4.41 | 144.44 | 159.45 | 221.56 |
-| 48 | off | 12.27 | 12.61 | 403.04 | 1422.75 | 79.40 |
-| 48 | on | 11.78 | 4.64 | 155.98 | 171.66 | 205.17 |
-| 192 | off | 20.54 | 22.90 | 730.40 | 1291.62 | 43.81 |
-| 192 | on | 20.58 | 4.47 | 159.26 | 216.36 | 200.93 |
+| 6 | off | 6.80 | 10.63 | 336.46 | 477.89 | 95.11 |
+| 6 | on | 6.72 | 4.37 | 142.22 | 154.61 | 225.01 |
+| 48 | off | 10.76 | 11.68 | 372.82 | 529.70 | 85.84 |
+| 48 | on | 11.16 | 4.23 | 142.26 | 158.41 | 224.95 |
+| 192 | off | 20.14 | 22.32 | 712.72 | 932.63 | 44.90 |
+| 192 | on | 21.02 | 4.44 | 158.73 | 175.00 | 201.61 |
 
 For 192 input tokens, CPU median total time fell from 1199 to 224 ms in three runs. The last cache contains 223 positions because the final prediction has yet to be fed back. Each of six layers stores keys and values shaped (1, 12, 223, 64), totaling 8,220,672 bytes. MPS allocation readings are snapshots after runs. Neither these readings nor weight or KV sizes measure peak memory.
 

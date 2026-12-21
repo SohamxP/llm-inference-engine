@@ -162,3 +162,13 @@ def test_sampling_follows_request_across_batch_changes(model):
     assert torch.equal(before, torch.random.get_rng_state())
     assert first == sample(0, True)
     assert first != sample(1, False)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_greedy_matches_hugging_face(model, cached):
+    ids = torch.tensor([[1, 7, 3, 9]])
+    expected = model.generate(ids, attention_mask=torch.ones_like(ids), do_sample=False,
+                              max_new_tokens=5, eos_token_id=None,
+                              pad_token_id=0, use_cache=False)
+    actual = torch.cat([token for token, _ in steps(model, ids, 5, cached=cached)], dim=1)
+    assert torch.equal(actual, expected[:, ids.size(1):])
