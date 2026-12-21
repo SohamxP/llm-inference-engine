@@ -6,11 +6,13 @@
 | 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
 | 3 | Scheduling | Verified KV-aware admission, bounded bypass, token budgets and four scheduling policies under mixed arrivals. |
 | 4 | Modern architecture | Opt-in SmolLM2-135M serving verified on CPU and MPS with both KV backends and scheduling modes. |
-| 5 | GPU optimization | M4 paged profile and grouped single-token decode verified. CUDA validation pending hardware. |
-| 6 | Serving benchmarks | benchmarks/http.py covers loopback bursts. Add arrival-rate, sustained load, goodput and compatible external baselines. |
-| 7 | Distributed serving | Implement independent replicas, routing, drain, recovery and failover tests. |
-| 8 | Reliability | Bounded queue, cancellation, Prometheus metrics and CI exist. Extend tracing, dashboards, fault tests and SLO reporting. |
-| 9 | Public evidence | README contains architecture and benchmark summaries. Add trace-based visuals and case study as evidence becomes available. |
+| 5 | GPU optimization | M4 paged profile and grouped single-token decode verified. Hardware-dependent CUDA/Triton work deferred until NVIDIA hardware is available (uncommitted prep in `benchmarks/paged_profile.py` and `tests/test_smollm.py` preserved). |
+| 6 | Serving benchmarks (Priority 1) | Verified open-loop arrival-rate, sustained-load, saturation and SLO goodput benchmarks (`benchmarks/load.py`) on native M4 MPS. See evidence below. |
+| 7 | Distributed replicas & routing (Priority 2) | Verified independent Uvicorn replicas (`engine/replicas.py`), load-aware HTTP router (`engine/router.py`), tests (`tests/test_router.py`), and paired CPU benchmark (`benchmarks/routing.py`). |
+| 8 | Drain, failover & fault injection (Priority 3) | Pending: graceful draining, failover, recovery and fault-injection tests. |
+| 9 | Tracing & observability (Priority 4) | Pending: distributed tracing, dashboards and SLO reporting (Prometheus metrics already exist). |
+| 10 | External reference benchmarks (Priority 5) | Pending: compatible external reference baselines. |
+| 11 | Architecture visuals & case study (Priority 6) | Pending: trace-based visuals, engineering case study and reproducibility documentation. |
 
 ## Baseline evidence
 
@@ -45,4 +47,20 @@ KV reservations account for padding or page rounding, with a two-admission bypas
 
 The [M4 profile and paired trials](../README.md#m4-paged-decode-profile) cover page reads, padding, KV expansion, appends and host synchronization during row turnover. Grouping single-position queries reduced expansion calls from 1980 to 600 and median workload time from 1084.6 to 980.4 ms across six trials per mode. All output IDs matched and all 71 regression tests passed. The timing comparison covers one local workload.
 
-**Next task:** Prepare a reproducible CUDA profile and conditional correctness checks for compact GQA decode against the expanded reference. Record backend and memory measurements when NVIDIA hardware is available. Use hardware evidence to decide whether a specialized kernel merits implementation.
+## Open-loop serving benchmarks
+
+`benchmarks/load.py` implements Poisson and deterministic open-loop arrivals, per-request client telemetry (TTFT, TPOT, ITL, E2E, queue lag), exact greedy output verification, Prometheus counter deltas, SLO goodput over all offered requests (counting rejections, errors and timeouts as failures), empirical saturation estimation and offline summarization (`--summarize`). Five unit and loopback tests live in `tests/test_load.py`.
+
+The [M4 MPS arrival-rate sweep](../benchmarks/load-m4-mps.json) (1,147 offered, 945 completed with exact greedy match, 202 HTTP 503 rejections, 0 errors/timeouts, peak RSS 511.4 MiB) passed up to 12 req/s (10.90 goodput rps, 97.4% attainment, TTFT p95 186.9 ms, TPOT p95 20.8 ms). Raw throughput peaked at 19.50 rps (389.6 out tok/s) at 20 req/s before 503 saturation at 24–28 req/s; TPOT p95 remained 19.3–20.8 ms across all rates. The [30 s sustained run at 10 req/s](../benchmarks/load-sustained-m4-mps.json) (327 offered/completed, 0 rejected/errors/timeouts, peak RSS 394.8 MiB) achieved 10.23 goodput rps (93.9% attainment) with no half-to-half latency drift. [Protocol and limitations](../README.md#open-loop-arrival-rate-and-goodput-benchmarks).
+
+## Independent replicas and load-aware routing
+
+`engine/router.py` provides `round_robin`, `least_inflight`, `least_load` (`max(inflight, active + queued)`), and `p2c` routing across independent HTTP replicas with active `/health` polling, unhealthy replica exclusion/recovery, streaming NDJSON relay, disconnect cleanup, `X-Replica-Id` headers, `/replicas`, and bounded-label Prometheus metrics. `engine/replicas.py` launches independent Uvicorn subprocesses (`ENGINE_DEVICE` added to `engine/decode.py`). Three unit/loopback tests live in `tests/test_router.py`.
+
+The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 greedy-verified foreground requests across two counter-balanced trials, 3 direct `96:48` background requests on `replica-0`) showed `least_load` shifted dispatch from `20/18` (`round_robin`) to `16/22`, with median TTFT p95 `42.97` ms (trials `42.29 / 43.65`) vs `158.12` ms (`273.77 / 42.46`) and median E2E p95 `177.32` vs `288.00` ms. [Protocol and limitations](../README.md#independent-replicas-and-load-aware-routing).
+
+## Decisions and next task
+
+**Decision (2026-12-21):** Hardware-dependent CUDA/Triton profiling and kernel work are deferred until NVIDIA hardware is available. The uncommitted CUDA prep edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py` are preserved as-is.
+
+**Next task:** Implement and verify Milestone 8 (Priority 3): graceful draining, failover, recovery and fault-injection tests.

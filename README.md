@@ -373,3 +373,68 @@ The previous implementation rebuilt a Transformers DynamicCache after selecting 
 Step medians pool each category across runs. Total is the median sum of 23 steps per run, excluding initial prefill and HTTP. Replacement includes prefill for new arrivals. Shrink means rows left without replacements. Separate before and after runs used the same workload. A second revised MPS run measured 256.73 ms total. To reproduce the original, run the same benchmark file with the engine from commit `57c1695`.
 
 `python -m benchmarks.churn --profile` profiles one full CPU run including initial prefill. Cumulative allocations attributed to all `aten::cat` calls fell from 3,208 to 1,796 MiB and `aten::index_select` from 690 to 567 MiB. These totals include model operations and repeated allocations. They do not measure peak memory or GPU traffic.
+
+## Open-loop arrival-rate and goodput benchmarks
+
+`benchmarks/load.py` sends requests on an open-loop schedule (`poisson` or `deterministic`) independent of prior completions to avoid coordinated omission. It supports `--server-url` for external endpoints or an in-process loopback server by default. After warming up and collecting single-request greedy token references, it verifies exact output IDs on completed responses, records per-request client timings and Prometheus counter deltas, evaluates SLO goodput over *all* offered requests (rejections, errors, and timeouts count as SLO failures), and estimates the empirical passing ceiling across the tested grid.
+
+Reproduce the archived native M4 MPS runs (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`, float32, `KV_BACKEND=paged`, `SCHED_POLICY=continuous`, `PREFIX_CACHE_MIB=0`, mixed shapes `16:16`, `32:24`, `64:16`, `24:24`, temperature `0`, seed `42`):
+
+```sh
+# Arrival-rate sweep (2 counter-balanced trials × 7 rates × 5 s, 1 s cooldown)
+HF_HUB_OFFLINE=1 python -m benchmarks.load --device mps --model distilgpt2 --kv-backend paged --policy continuous --prefix-cache-mib 0 --arrival poisson --rates 4,8,12,16,20,24,28 --duration 5 --trials 2 --cooldown 1 --slo-ttft-ms 250 --slo-tpot-ms 25 --slo-goodput 0.90 --max-rejection-rate 0.05 --output /tmp/load-m4-mps.json
+
+# 30 s sustained run below the knee
+HF_HUB_OFFLINE=1 python -m benchmarks.load --device mps --model distilgpt2 --kv-backend paged --policy continuous --prefix-cache-mib 0 --arrival poisson --rates 10 --duration 30 --trials 1 --cooldown 0 --slo-ttft-ms 250 --slo-tpot-ms 25 --slo-goodput 0.90 --max-rejection-rate 0.05 --output /tmp/load-sustained-m4-mps.json
+
+# Offline summary from saved raw JSON
+python -m benchmarks.load --summarize benchmarks/load-m4-mps.json
+```
+
+Target SLOs: TTFT ≤ 250 ms, TPOT ≤ 25 ms/token, attainment ≥ 90%, rejection ≤ 5%. TTFT runs from pre-POST to the first complete NDJSON event (includes HTTP, tokenization, queueing, and prefill). TPOT is the mean inter-event spacing between the first and last tokens. Goodput divides SLO-compliant completions by the scheduled arrival window (`duration_s`).
+
+From [1,147 offered requests across 14 stages](benchmarks/load-m4-mps.json) (945 completed with exact greedy match, 202 HTTP 503 rejections, 0 errors, 0 timeouts; process peak RSS 511.4 MiB; open-loop queue lag p95 0.97–2.28 ms, max 7.28 ms; Prometheus deltas matched client counts on every stage):
+
+| Target RPS | Trials | Median goodput RPS | Median completed RPS | Median out tok/s | Median SLO attainment | Median rejection | Median TTFT p95 ms | Median TPOT p95 ms | Pass |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 4 | 2 | 3.80 | 3.90 | 78.4 | 97.8% | 0.0% | 92.3 | 20.8 | yes |
+| 8 | 2 | 7.10 | 7.60 | 152.0 | 93.0% | 0.0% | 264.2 | 20.1 | yes |
+| 12 | 2 | 10.90 | 11.20 | 224.8 | 97.4% | 0.0% | 186.9 | 20.8 | yes |
+| 16 | 2 | 5.60 | 15.20 | 304.0 | 37.1% | 0.0% | 745.6 | 20.3 | no |
+| 20 | 2 | 7.10 | 19.50 | 389.6 | 36.6% | 0.0% | 700.3 | 19.3 | no |
+| 24 | 2 | 1.70 | 18.20 | 367.2 | 6.4% | 31.0% | 1282.7 | 19.7 | no |
+| 28 | 2 | 1.00 | 18.90 | 374.4 | 3.2% | 38.2% | 1190.6 | 19.7 | no |
+
+Raw throughput peaked at 19.50 rps (389.6 out tok/s) at 20 req/s, whereas SLO goodput peaked at 10.90 rps at 12 req/s before TTFT queueing pushed attainment below 40% at 16 req/s and the 16-slot waiting queue rejected 31–38% of requests at 24–28 req/s. TPOT p95 stayed between 19.3 and 20.8 ms across all rates because active execution stays bounded at four slots. Right at the knee (20 req/s), Poisson burstiness caused wide trial-to-trial variance (6.1% vs 67.0% attainment).
+
+In the [30 s sustained run at 10 req/s](benchmarks/load-sustained-m4-mps.json) (327 offered, 327 completed, 0 rejected/errors/timeouts, peak RSS 394.8 MiB, queue lag p95 1.14 ms, max 4.10 ms), goodput was 10.23 rps (218.1 out tok/s) at 93.9% SLO attainment. TTFT p50/p95/p99 was 35.7/283.1/451.7 ms; TPOT p50/p95/p99 was 9.8/18.4/20.8 ms; E2E p50/p95/p99 was 259.4/506.8/700.0 ms. First-half versus second-half medians showed no latency drift (TTFT p50 42.0→31.9 ms, TPOT p50 10.37→9.46 ms).
+
+Limitations: the default mode shares one Python process and event loop between client and server (pass `--server-url` to isolate processes); RSS includes client, Uvicorn, and model memory rather than isolated GPU tensor storage; passive cooling on the M4 MacBook Air can nudge trial-2 TPOT slightly higher; and two 5 s trials per rate provide an empirical bound for this workload rather than a production capacity guarantee.
+
+## Independent replicas and load-aware routing
+
+`engine/router.py` routes streaming `POST /generate` requests across N independent `engine/api.py` replica processes configured via `REPLICA_URLS` (or `create_router_app`). Supported `ROUTING_POLICY` modes are `round_robin`, `least_inflight`, `least_load` (default), and `p2c` (power of two choices). `least_load` scores each healthy replica as `max(inflight, active + queued)`: router-tracked `inflight` counts burst requests immediately before the next `/health` poll, while polled `active + queued` reflects direct or external contention without double counting.
+
+- `GET /health` aggregates `healthy_replicas`, `total_replicas`, `queued`, `active`, and `inflight` for compatibility with `benchmarks/load.py --server-url`.
+- `GET /replicas` exposes per-replica health, load score, and dispatched/completed/rejected/error counts.
+- `GET /metrics` exports bounded-label Prometheus series (`llm_router_healthy_replicas`, `llm_router_requests_total{replica,outcome}`, `llm_router_replica_inflight`, `llm_router_replica_active`, `llm_router_replica_queued`).
+- Responses include `X-Replica-Id`. Transport failures and non-200 `/health` responses mark a replica unhealthy until the next passing poll; zero healthy replicas returns HTTP 503. Client disconnects close the upstream stream and release `inflight`.
+
+Launch two independent CPU replicas behind a local router or run the paired routing comparison (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`, `KV_BACKEND=paged`, `PREFIX_CACHE_MIB=0`, `3` req/s deterministic arrivals for `6` s × `2` counter-balanced trials, shapes `16:8` and `24:10`, plus `3` direct background `96:48` requests sent to `replica-0` at stage start):
+
+```sh
+# Interactive local cluster
+HF_HUB_OFFLINE=1 python -m engine.replicas --replicas 2 --policy least_load --device cpu
+
+# Paired round_robin vs least_load benchmark
+HF_HUB_OFFLINE=1 python -m benchmarks.routing --replicas 2 --device cpu --rate 3 --duration 6 --trials 2 --asymmetric-bg 3 --output /tmp/routing-m4-cpu.json
+```
+
+From the [archived 2-replica CPU run](benchmarks/routing-m4-cpu.json) (all 76 foreground requests matched every replica's single-request greedy reference, 0 rejections/errors):
+
+| Policy | Trials | Dispatched `replica-0` / `replica-1` | Median TTFT p50 ms | Median TTFT p95 ms | Trial 1 / 2 TTFT p95 ms | Median E2E p95 ms | Median TPOT p95 ms |
+|:---|---:|---:|---:|---:|---:|---:|---:|
+| `round_robin` | 2 | 20 / 18 | 31.76 | 158.12 | 273.77 / 42.46 | 288.00 | 17.85 |
+| `least_load` | 2 | 16 / 22 | 31.04 | 42.97 | 42.29 / 43.65 | 177.32 | 20.31 |
+
+`least_load` shifted requests away from the contended replica (`16/22` vs `20/18`) and held TTFT p95 at 42.3–43.6 ms across both trials. Limitations: replicas are independent Uvicorn subprocesses sharing one M4 MacBook Air CPU; sample size is two 6 s trials per policy; and the background burst cleared early enough for `round_robin` trial 2 to avoid queueing. Automatic retry/failover and graceful draining are reserved for the next milestone.
