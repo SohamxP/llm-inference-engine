@@ -147,7 +147,7 @@ Follow a request through [admission and streaming](engine/api.py), [batch update
 
 ## Scheduling and limits
 
-One process loads one model. A FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. FastAPI caps request bodies at 64 KiB before JSON parsing. Larger bodies return HTTP 413, including chunked uploads. The byte count includes JSON escaping, whitespace and all fields.
+One process loads one model. By default a FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. FastAPI caps request bodies at 64 KiB before JSON parsing. Larger bodies return HTTP 413, including chunked uploads. The byte count includes JSON escaping, whitespace and all fields.
 
 Prompts allow 1–4096 characters. Each request reserves its own output budget of 1–128 tokens. The prompt token count plus `max_new_tokens` must fit the 1,024-token context. A request for one token can use 1,023 prompt tokens, the default 32 allows 992, and 128 allows 896. Invalid lengths return HTTP 422 before queue admission.
 
@@ -155,7 +155,7 @@ Left padding aligns the last real token in each prompt. Attention masks hide pad
 
 ## Token-budget scheduling
 
-Set `SCHED_TOKEN_BUDGET` to a positive number of model input tokens per worker turn to enable chunked prefill. Zero selects the default continuous batcher. The worker admits from the FIFO queue up to the smaller of four rows and the token budget. Each decoding row gets one token first. Prefilling rows split the remaining budget, passing unused allowance to later rows. Each admitted row advances every turn. Cached prefix positions consume no forward-token allowance. The existing context, queue and prefix-memory limits apply independently.
+Set `SCHED_TOKEN_BUDGET` to a positive number of model input tokens per worker turn to enable chunked prefill. Zero selects the default continuous batcher. The worker admits up to the smaller of four rows and the token budget. Each decoding row gets one token first. Prefilling rows split the remaining budget, passing unused allowance to later rows. Each admitted row advances every turn. Cached prefix positions consume no forward-token allowance. The existing context, queue and prefix-memory limits apply independently.
 
 Each chunked row keeps its own position and uses an unpadded model forward. Partial prompts produce no stream event and consume no sampling RNG. The worker publishes completed predictions after the turn and drops cancelled rows before the next turn. Both dense and paged KV backends support this mode.
 
@@ -169,6 +169,27 @@ On an M4 MacBook Air, an eight-request mixed burst produced these median times a
 Chunking delivered the first short prompt's prediction earlier, while separate row forwards increased burst completion time. Timings start before submission, include tokenization and the worker's initial collection window, and end at synchronized model-turn boundaries. They exclude HTTP. The benchmark uses pinned float32 DistilGPT2, dense KV, disabled prefix reuse and alternating policy order. Every output matched independent greedy decoding. The [raw MPS traces](benchmarks/scheduling-m4-mps.json) record request index, phase, input token count and emitted rows per turn.
 
 Reproduce with `python -m benchmarks.scheduling --device mps --output /tmp/scheduling-mps.json` using a fresh output path.
+
+### KV capacity and waiting-request fairness
+
+Set `SCHED_KV_TOKENS` to a positive number of KV token slots to bound active admissions. Zero preserves the default capacity. A row reserves its input length plus its output limit minus one. Paged reservations round each row up to 16-token pages and limit the physical pool to the configured number of whole pages. Dense continuous batches reserve the longest projected row times the row count for padding. Dense chunked mode sums unpadded row reservations. Temporary forward tensors, model weights and dense prefix snapshots are outside this limit.
+
+An individually oversized request returns 422 before queueing. Requests that fit alone can wait for active rows to finish. When an older waiter cannot fit, at most two younger requests may pass it before admission pauses to let active rows drain. Cancellation and early completion remove the row from the next admission calculation. This bounds overtaking by admission count. Wall-clock wait still depends on model service time.
+
+`SCHED_POLICY=serial` runs one FIFO request at a time. `fixed` fills a cohort and waits for it to finish before admitting another. The default `continuous` refills between turns and supports `SCHED_TOKEN_BUDGET` for chunking.
+
+On the M4, each policy received the same 44 offered requests per trial: 20 at startup and one every 25 ms for the next 600 ms. The workload selected one active and one queued request for cancellation. Four measured trials followed one warm-up per policy, rotating execution order. All policies used float32 DistilGPT2, a 192-slot paged pool, disabled prefix reuse, a 16-request queue and identical greedy reference outputs. Chunked used 32 forward tokens per turn.
+
+| Policy | Completed / 176 offered | Queue-full rejections | Median wait, long / short (ms) | p95 wait (ms) | Median final turn (ms) |
+|---|---:|---:|---:|---:|---:|
+| Serial FIFO | 105 | 63 | 786 / 794 | 1177 | 1627 |
+| Fixed batch | 152 | 16 | 378 / 306 | 432 | 1028 |
+| Continuous | 156 | 12 | 251 / 216 | 341 | 884 |
+| Chunked | 121 | 47 | 606 / 493 | 784 | 1304 |
+
+Each policy also cancelled eight requests across the four trials. Waits pool completed requests from enqueue to worker admission. Long prompts had 96 or 112 tokens and short prompts had 6–32. The p95 uses nearest rank. Final-turn time starts at the first submission and includes tokenization and GPU synchronization. Overload changes which requests complete, so the latency columns describe different accepted subsets. These are local worker timings over a short overload window.
+
+Reproduce with `python -m benchmarks.admission --device mps --output /tmp/admission.json` using a new output path. The [raw admission traces](benchmarks/admission-m4-mps.json) include scheduled and actual arrivals, outcomes, wait times, bypass counts, turn timestamps and KV reservations.
 
 ## Experimental paged KV storage
 

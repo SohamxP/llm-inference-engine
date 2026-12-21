@@ -54,7 +54,8 @@ async def main():
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output path")
-    os.environ.update(PREFIX_CACHE_MIB="0", KV_BACKEND="dense", PUBLIC_DEMO="0")
+    os.environ.update(PREFIX_CACHE_MIB="0", KV_BACKEND="dense", PUBLIC_DEMO="0",
+                      SCHED_POLICY="continuous", SCHED_KV_TOKENS="0")
     revision = "2290a62682d06624634c1f46a6ad5be0f47f38aa"
     model, tokenizer = load_model(args.device, revision=revision)
     prompts = [" a" * n for n in (6, 192, 12, 96, 256, 8, 48, 16)]

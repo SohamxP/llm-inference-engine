@@ -256,3 +256,63 @@ def test_cancel_during_partial_prefill(monkeypatch, backend):
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+def test_kv_admission_and_bounded_bypass(monkeypatch, backend):
+    from types import SimpleNamespace
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    model = GPT2LMHeadModel(GPT2Config(n_positions=64, n_layer=1, n_head=1, n_embd=8))
+    monkeypatch.setenv("KV_BACKEND", backend)
+    monkeypatch.setenv("SCHED_KV_TOKENS", "64")
+    monkeypatch.setenv("SCHED_TOKEN_BUDGET", "8")
+    scheduler = api.Scheduler(model, SimpleNamespace(encode=list))
+    def submit(n):
+        return scheduler.submit(api.Generation(prompt="a" * n, max_new_tokens=1))
+    active, large = submit(31), submit(48)
+    small = [submit(1) for _ in range(4)]
+    jobs = []
+    scheduler.admit(jobs)
+    assert jobs == [active, *small[:2]]
+    scheduler.admit([active])
+    assert list(scheduler.waiting) == [large, *small[2:]]
+    jobs = []
+    scheduler.admit(jobs)
+    assert jobs[0] is large and scheduler.reserved_slots(jobs) <= 64
+    if backend == "paged":
+        assert scheduler.storage.pool.stats()["free_blocks"] == 4
+
+
+def test_dense_padded_limit(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv("SCHED_KV_TOKENS", "12")
+    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(n_positions=64)),
+                              SimpleNamespace(encode=list))
+    with pytest.raises(HTTPException) as error:
+        scheduler.submit(api.Generation(prompt="x" * 13, max_new_tokens=1))
+    assert error.value.status_code == 422
+    for n in (8, 3):
+        scheduler.submit(api.Generation(prompt="x" * n, max_new_tokens=1))
+    jobs = []
+    scheduler.admit(jobs)
+    assert len(jobs) == 1 and len(scheduler.waiting) == 1
+
+
+@pytest.mark.parametrize(("policy", "first_size", "after_departure"), [
+    ("serial", 1, 1), ("fixed", 4, 3), ("continuous", 4, 4),
+])
+def test_admission_policy_refill(monkeypatch, policy, first_size, after_departure):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("SCHED_POLICY", policy)
+    scheduler = api.Scheduler(SimpleNamespace(config=SimpleNamespace(n_positions=64)),
+                              SimpleNamespace(encode=list))
+    for i in range(6):
+        scheduler.submit(api.Generation(prompt=str(i), max_new_tokens=2))
+    jobs = []
+    scheduler.admit(jobs)
+    assert len(jobs) == first_size
+    jobs.pop(0)
+    scheduler.admit(jobs)
+    assert len(jobs) == after_departure

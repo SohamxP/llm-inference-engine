@@ -39,6 +39,8 @@ class Job:
     options: Generation
     generator: torch.Generator | None = None
     admitted: float = field(default_factory=perf_counter)
+    started: float | None = None
+    bypasses: int = 0
     finished: bool = False
     generated: list[int] = field(default_factory=list)
     events: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(129))
@@ -53,10 +55,19 @@ class Scheduler:
         backend = os.getenv("KV_BACKEND", "dense")
         if backend not in ("dense", "paged"):
             raise ValueError("KV_BACKEND must be dense or paged")
-        self.storage = PagedBatchStorage(model, 4) if backend == "paged" else None
+        self.kv_limit = int(os.getenv("SCHED_KV_TOKENS", "0"))
+        if self.kv_limit < 0 or (backend == "paged" and 0 < self.kv_limit < 16):
+            raise ValueError("KV capacity must be nonnegative and hold at least one page")
+        self.storage = (PagedBatchStorage(model, 4, token_capacity=self.kv_limit)
+                        if backend == "paged" else None)
+        self.policy = os.getenv("SCHED_POLICY", "continuous")
+        if self.policy not in ("continuous", "fixed", "serial"):
+            raise ValueError("Unknown scheduler policy")
         self.token_budget = int(os.getenv("SCHED_TOKEN_BUDGET", "0"))
         if self.token_budget < 0:
             raise ValueError("SCHED_TOKEN_BUDGET must be nonnegative")
+        if self.token_budget and self.policy != "continuous":
+            raise ValueError("Chunked prefill requires continuous admission")
         self.trace = None
         self.admissions = deque()
         budget = 0 if self.public else int(os.getenv("PREFIX_CACHE_MIB", "64"))
@@ -86,14 +97,49 @@ class Scheduler:
         if not ids or len(ids) > available:
             raise HTTPException(422, f"Prompt must contain 1 to {available} tokens for this output limit")
         job = Job(ids, options)
+        if self.kv_limit and self.reserved_slots([job]) > self.kv_limit:
+            self.metrics.outcomes.labels("rejected").inc()
+            raise HTTPException(422, "Request exceeds KV capacity")
         if len(self.waiting) >= 16:
             self.metrics.outcomes.labels("rejected").inc()
             raise HTTPException(503, "Generation queue full")
         if options.seed is not None and options.temperature > 0:
             job.generator = torch.Generator(device=self.model.device).manual_seed(options.seed)
-        self.waiting[job] = None
+        self.waiting[job] = 0
         self.ready.set()
         return job
+
+    def reserved_slots(self, jobs):
+        # The final predicted token never enters the cache.
+        lengths = [len(j.ids) + j.options.max_new_tokens - 1 for j in jobs]
+        if self.storage:
+            page = self.storage.pool.block_size
+            return sum((n + page - 1) // page * page for n in lengths)
+        if self.token_budget:
+            return sum(lengths)
+        return len(lengths) * max(lengths, default=0)
+
+    def admit(self, jobs):
+        if jobs and self.policy == "fixed":
+            return
+        slots = 1 if self.policy == "serial" else min(4, self.token_budget or 4)
+        while len(jobs) < slots and self.waiting:
+            skipped = []
+            for candidate, bypasses in self.waiting.items():
+                if not self.kv_limit or self.reserved_slots([*jobs, candidate]) <= self.kv_limit:
+                    break
+                # After two younger admissions, drain capacity for this waiter.
+                if bypasses >= 2 or self.policy == "serial":
+                    return
+                skipped.append(candidate)
+            else:
+                return
+            for older in skipped:
+                self.waiting[older] += 1
+            candidate.bypasses = self.waiting.pop(candidate)
+            candidate.started = perf_counter()
+            self.metrics.wait.observe(candidate.started - candidate.admitted)
+            jobs.append(candidate)
 
     def finish(self, job, outcome):
         if job.finished:
@@ -123,10 +169,7 @@ class Scheduler:
                 self.active = 0
                 await self.ready.wait()
                 await asyncio.sleep(.005)
-            while len(jobs) < min(4, self.token_budget or 4) and self.waiting:
-                arrival, _ = self.waiting.popitem(last=False)
-                self.metrics.wait.observe(perf_counter() - arrival.admitted)
-                jobs.append(arrival)
+            self.admit(jobs)
             if not self.waiting:
                 self.ready.clear()
             if not jobs:

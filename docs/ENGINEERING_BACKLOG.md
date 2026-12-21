@@ -4,7 +4,7 @@
 |---|---|---|
 | 1 | Reproducible baseline | Verified dense KV on native MPS. See evidence below. |
 | 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
-| 3 | Scheduling | Opt-in token budgets and chunked prefill verified. Waiting-request fairness, KV-aware admission and broader policy comparisons remain. |
+| 3 | Scheduling | Verified KV-aware admission, bounded bypass, token budgets and four scheduling policies under mixed arrivals. |
 | 4 | Modern architecture | DistilGPT2 supported. Add a small GQA/RoPE model and reference checks. |
 | 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
 | 6 | Serving benchmarks | benchmarks/http.py covers loopback bursts. Add arrival-rate, sustained load, goodput and compatible external baselines. |
@@ -33,4 +33,6 @@ Paged prefix entries now hold reference-counted block tables in the scheduler-ow
 
 `engine/chunked.py` implements decode-first turns and bounded prefill across active requests. The existing continuous batcher remains the default. The [mixed-burst protocol and results](../README.md#token-budget-scheduling) include reproducible commands and raw turn traces. The full offline model and HTTP suite passed 60 tests, including cancellation mid-prefill and cross-request prefix reuse with both KV backends.
 
-**Next task:** Add KV-aware admission and measure waiting-request fairness under sustained mixed arrivals. Compare FIFO serial, fixed batches, continuous and chunked policies on equivalent workloads, including overload and cancellation.
+KV reservations account for padding or page rounding, with a two-admission bypass limit for a blocked waiter. [Mixed-arrival protocol and results](../README.md#kv-capacity-and-waiting-request-fairness) compare all four policies, including overload and cancellation. Continuous completed 156 of 176 offered requests across four trials. Twelve were rejected and eight cancelled. All 66 Python regression tests passed.
+
+**Next task:** Select and pin a small openly licensed GQA/RoPE model, map its KV layout and position semantics, and verify a custom decode path against Hugging Face before enabling it in the server.
