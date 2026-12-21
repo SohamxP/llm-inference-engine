@@ -6,7 +6,7 @@
 | 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
 | 3 | Scheduling | Verified KV-aware admission, bounded bypass, token budgets and four scheduling policies under mixed arrivals. |
 | 4 | Modern architecture | Opt-in SmolLM2-135M serving verified on CPU and MPS with both KV backends and scheduling modes. |
-| 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
+| 5 | GPU optimization | M4 paged profile and grouped single-token decode verified. CUDA validation pending hardware. |
 | 6 | Serving benchmarks | benchmarks/http.py covers loopback bursts. Add arrival-rate, sustained load, goodput and compatible external baselines. |
 | 7 | Distributed serving | Implement independent replicas, routing, drain, recovery and failover tests. |
 | 8 | Reliability | Bounded queue, cancellation, Prometheus metrics and CI exist. Extend tracing, dashboards, fault tests and SLO reporting. |
@@ -41,4 +41,8 @@ KV reservations account for padding or page rounding, with a two-admission bypas
 
 [Serving configuration and verification](../README.md#serve-smollm2-135m) cover model selection, GQA pool geometry and request turnover. SmolLM2 defaults to 2048 KV slots (90 MiB paged). All four CPU integration cases and the full 71-test native regression suite passed. CUDA remains unverified.
 
-**Next task:** Profile paged decode on the M4 under mixed-length row turnover. Attribute gather, padding, KV expansion, append and synchronization costs, then compare a focused change against the existing implementation with matched workloads and token equivalence.
+## GPU optimization
+
+The [M4 profile and paired trials](../README.md#m4-paged-decode-profile) cover page reads, padding, KV expansion, appends and host synchronization during row turnover. Grouping single-position queries reduced expansion calls from 1980 to 600 and median workload time from 1084.6 to 980.4 ms across six trials per mode. All output IDs matched and all 71 regression tests passed. The timing comparison covers one local workload.
+
+**Next task:** Prepare a reproducible CUDA profile and conditional correctness checks for compact GQA decode against the expanded reference. Record backend and memory measurements when NVIDIA hardware is available. Use hardware evidence to decide whether a specialized kernel merits implementation.

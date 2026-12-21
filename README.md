@@ -228,9 +228,25 @@ With the checkpoint cached, run `HF_HUB_OFFLINE=1 RUN_SMOLLM_TESTS=1 python -m p
 
 The decoder uses the Apache-2.0 SmolLM2-135M base checkpoint. Weights and tokenizer share the pinned revision. Hugging Face supplies projections, normalization, MLPs, embeddings and the output head. The engine applies rotary positions, builds the causal and padding mask, updates each layer's cache and maps query heads to KV heads for PyTorch attention. [Pinned model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/README.md) · [Checkpoint configuration](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/config.json)
 
-Each of 30 layers stores rotated keys and unrotated values shaped `[batch, 3, cached positions, 64]`. Nine query heads share those three KV heads. KV expands temporarily for attention. RoPE positions count valid tokens from zero per row. Causality follows physical cache columns, and the key mask hides left padding. This also supports multi-token chunks following an existing cache.
+Each of 30 layers stores rotated keys and unrotated values shaped `[batch, 3, cached positions, 64]`. Nine query heads share those three KV heads. Multi-token prefill temporarily expands KV heads. Single-token decode groups the three query heads that share each KV head along the query-position axis of PyTorch attention. All three queries have the same causal and padding mask for that position. RoPE positions count valid tokens from zero per row. Causality follows physical cache columns, and the key mask hides left padding. This also supports multi-token chunks following an existing cache.
 
 Run `python -m benchmarks.smollm_check --device cpu --output /tmp/smollm-cpu.json` with a fresh output path, or select `mps` on Apple Silicon. The first run downloads the pinned checkpoint. Two unequal prompts generated eight greedy predictions each in float32. Every prediction matched an independent unpadded Hugging Face forward on the full history. Maximum absolute last-token logit differences were 0.00004244 on [CPU](benchmarks/smollm-m4-cpu.json) and 0.00002766 on [MPS](benchmarks/smollm-m4-mps.json). These checks cover short sequences. CUDA verification is pending.
+
+### M4 paged decode profile
+
+One 576-token prompt remained active while 12 shorter requests turned over. Both variants used the same pinned float32 SmolLM2 weights, a 2048-slot paged pool and four batch slots. Across six alternating paired trials after warm-up, median workload time fell from **1084.6 to 980.4 ms** (9.6%) when single-token decode used grouped queries directly. The observed ranges were 1068.9–1102.9 and 974.9–1166.7 ms. The grouped path was slower in one pair. All 60 output IDs matched dense greedy decoding in every run.
+
+A separate diagnostic run fenced MPS before and after each selected operation. The table shows cumulative host-call time plus the trailing fence, in milliseconds for one workload. The initial fence drains earlier work and is recorded separately in the artifact. Per-operation fences change command batching, so these times cannot be added to predict the uninstrumented speedup.
+
+| Operation | Expanded KV | Grouped decode |
+|---|---:|---:|
+| Read active pages | 28.6 | 28.4 |
+| Left-pad gathered rows | 33.6 | 37.2 |
+| Expand KV heads | 542.6 (1980 calls) | 143.3 (600 calls) |
+| Pack and append new KV | 40.1 | 33.8 |
+| Return token IDs to host | 4.8 | 4.4 |
+
+Across the 24 token transfers the initial fence waited 5.0 ms with expanded KV and 4.9 ms with grouped decode. Other fences had already drained much of the pending work. End-to-end trials fence only at workload boundaries, include pool construction and prefill, and exclude loading, tokenization and HTTP. Run `python -m benchmarks.paged_profile --output /tmp/paged-gqa.json` on native MPS using a fresh output path. [Raw paired samples, per-step timings and fence breakdown](benchmarks/paged-gqa-m4-mps.json)
 
 ## Reproduce measurements
 

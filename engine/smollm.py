@@ -20,6 +20,18 @@ def rotate(tensor, cosine, sine):
     return tensor * cosine + torch.cat((-second, first), dim=-1) * sine
 
 
+def grouped_attention(query, key, value, allowed, groups):
+    if query.size(2) == 1:
+        # At a single position, all query heads in a KV group share the same mask.
+        batch, _, _, width = query.shape
+        grouped = query.reshape(batch, key.size(1), groups, width)
+        context = torch.nn.functional.scaled_dot_product_attention(grouped, key, value, attn_mask=allowed)
+        return context.reshape_as(query)
+    return torch.nn.functional.scaled_dot_product_attention(
+        query, key.repeat_interleave(groups, dim=1),
+        value.repeat_interleave(groups, dim=1), attn_mask=allowed)
+
+
 class SmolLMDecoder:
     def __init__(self, model):
         self.weights = model
@@ -71,9 +83,7 @@ class SmolLMDecoder:
             value = attn.v_proj(x).reshape(shape).transpose(1, 2)
             if cache is not None:
                 key, value = cache.update(key, value, index)
-            context = torch.nn.functional.scaled_dot_product_attention(
-                query, key.repeat_interleave(groups, dim=1),
-                value.repeat_interleave(groups, dim=1), attn_mask=allowed)
+            context = grouped_attention(query, key, value, allowed, groups)
             hidden = hidden + attn.o_proj(context.transpose(1, 2).reshape(batch, width, -1))
             hidden = hidden + layer.mlp(layer.post_attention_layernorm(hidden))
         logits = self.weights.lm_head(backbone.norm(hidden[:, -logits_to_keep:]))
