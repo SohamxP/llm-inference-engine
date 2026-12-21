@@ -3,7 +3,7 @@
 | Order | Milestone | State and entry points |
 |---|---|---|
 | 1 | Reproducible baseline | Verified dense KV on native MPS. See evidence below. |
-| 2 | Paged KV storage | Opt-in continuous decoder integrated and benchmarked. Page-backed prefix retention and eviction pending. |
+| 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
 | 3 | Scheduling | FIFO admission and continuous batching exist in engine/api.py. Token budgets, chunked prefill, fairness and traces remain. |
 | 4 | Modern architecture | DistilGPT2 supported. Add a small GQA/RoPE model and reference checks. |
 | 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
@@ -27,4 +27,6 @@ The pool reports reserved tensor bytes, free and occupied blocks, references and
 
 The `KV_BACKEND=paged` server path in engine/continuous.py gathers active pages for each GPT-2 decode and stores only appended positions. All 54 Python regression tests passed, including actual scheduler cancellation/refill and concurrent HTTP token equivalence. The [CPU](../benchmarks/paged-m4-cpu.json) and [MPS](../benchmarks/paged-m4-mps.json) churn trials matched dense output. Paged median total latency was 686 ms on CPU and 442 ms on MPS versus 616 and 384 ms dense. The [benchmark protocol](../README.md#experimental-paged-kv-storage) describes sampling and gather timing.
 
-**Next task:** Connect prefix retention to pool references across request groups. Evict idle prefix blocks under pressure, preserve live references through cancellation, and measure shared-prefix utilization, fragmentation and copy-on-write costs.
+Paged prefix entries now hold reference-counted block tables in the scheduler-owned pool. Eviction releases the entry under prefix-budget or active-allocation pressure. The full Python suite passed 56 tests, including cross-group hits, cancellation/refill, live references under eviction and token equivalence. A four-row allocator workload occupied 4 of 20 pages after forking and 8 after divergent writes. [Protocol and raw CPU/MPS samples](../README.md#shared-pages-and-copy-on-write).
+
+**Next task:** Implement token-budget admission and chunked prompt prefill alongside active decode, preserving per-request positions, cancellation and bounded KV use. Compare with the existing scheduler on mixed-length bursts and record scheduling traces.

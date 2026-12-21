@@ -7,10 +7,10 @@ from engine.paged import PagedBatchStorage
 class ContinuousBatch:
     """Keep the last prediction outside the cache until the next decode step."""
 
-    def __init__(self, model, prefixes=None, *, paged_rows=0):
+    def __init__(self, model, prefixes=None, *, paged_rows=0, storage=None):
         self.prefixes = prefixes
         self.model = model
-        self.storage = PagedBatchStorage(model, paged_rows) if paged_rows else None
+        self.storage = PagedBatchStorage(model, paged_rows) if paged_rows else storage
         self.cache = None
         self.lengths = []
 
@@ -48,13 +48,13 @@ class ContinuousBatch:
                 width, cache = self.prefixes.prepare(prompts)
             ids = torch.tensor([[0] * (width - len(p)) + p[-width:] for p in prompts], device=device)
             output = self._forward(ids, lengths[len(keep):], cache)
-            if self.prefixes is not None:
-                self.prefixes.remember(prompts, output.cache)
             logits.append(output.logits[:, -1])
             if self.storage:
                 self.storage.save(output.cache, lengths[len(keep):], arrivals=True)
             else:
                 caches.append(output.cache)
+            if self.prefixes is not None:
+                self.prefixes.remember(prompts, output.cache)
 
         if caches:
             self.cache = caches[0]

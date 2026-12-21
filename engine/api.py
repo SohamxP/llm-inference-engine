@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from engine.continuous import ContinuousBatch
 from engine.decode import load_model
 from engine.prefix import PrefixCache
+from engine.paged import PagedBatchStorage, PagedPrefixCache
 from engine.metrics import Metrics
 
 
@@ -51,10 +52,11 @@ class Scheduler:
         backend = os.getenv("KV_BACKEND", "dense")
         if backend not in ("dense", "paged"):
             raise ValueError("KV_BACKEND must be dense or paged")
-        self.paged_rows = 4 if backend == "paged" else 0
+        self.storage = PagedBatchStorage(model, 4) if backend == "paged" else None
         self.admissions = deque()
         budget = 0 if self.public else int(os.getenv("PREFIX_CACHE_MIB", "64"))
-        self.prefixes = PrefixCache(budget=budget * 1024**2)
+        budget *= 1024**2
+        self.prefixes = PagedPrefixCache(self.storage, budget) if self.storage else PrefixCache(budget)
         self.waiting = OrderedDict()
         self.ready = asyncio.Event()
         self.active = 0
@@ -110,6 +112,8 @@ class Scheduler:
             keep = [i for i, _ in survivors]
             jobs = [j for _, j in survivors]
             if not jobs:
+                if self.storage:
+                    self.storage.retain([])
                 group = None
                 self.active = 0
                 await self.ready.wait()
@@ -126,7 +130,7 @@ class Scheduler:
             survivors = []
             try:
                 if group is None:
-                    group = ContinuousBatch(self.model, self.prefixes, paged_rows=self.paged_rows)
+                    group = ContinuousBatch(self.model, self.prefixes, storage=self.storage)
                 tokens = await asyncio.to_thread(
                     group.advance, keep, [j.ids for j in jobs[len(keep):]],
                     [j.options.temperature for j in jobs], [j.generator for j in jobs],

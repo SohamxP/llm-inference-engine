@@ -189,3 +189,28 @@ def test_paged_batch_turnover(model):
         assert paged.advance(keep, arrivals, temps) == dense.advance(keep, arrivals, temps)
         assert paged.cache is None
         assert paged.storage.pool.stats()["used_blocks"] == len(temps)
+
+
+def test_paged_prefix_pressure_and_live_references(model):
+    from engine.continuous import ContinuousBatch
+    from engine.paged import PagedBatchStorage, PagedPrefixCache
+
+    storage = PagedBatchStorage(model, 2, block_size=4)
+    prefixes = PagedPrefixCache(storage, budget=10**6, block=3)
+    paged = ContinuousBatch(model, prefixes, storage=storage)
+    dense = ContinuousBatch(model)
+    prompt = [2, 3, 4] * 4 + [5, 6]
+    for keep, arrivals in [
+        ([], [prompt]),
+        ([], [prompt[:-2] + [7, 8], prompt[:6] + [9]]),
+        ([0], [[10] * 15]),
+        ([1], []),
+    ]:
+        temps = [0.] * (len(keep) + len(arrivals))
+        assert paged.advance(keep, arrivals, temps) == dense.advance(keep, arrivals, temps)
+    assert prefixes.hits == 2
+    assert prefixes.evictions > 0
+    storage.retain([])
+    while prefixes.entries:
+        prefixes.evict()
+    assert storage.pool.stats()["free_blocks"] == 8

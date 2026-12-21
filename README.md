@@ -155,7 +155,7 @@ Left padding aligns the last real token in each prompt. Attention masks hide pad
 
 ## Experimental paged KV storage
 
-Set `KV_BACKEND=paged` when starting the server to store active GPT-2 sequences in 16-token pages. The default is `dense`. Each active group reserves capacity for four full contexts (144 MiB of float32 DistilGPT2 KV). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for Hugging Face dense attention. Temporary tensors and the existing prefix snapshot cache consume additional memory. Cross-request prefix snapshots still use their separate LRU budget.
+Set `KV_BACKEND=paged` when starting the server to store active GPT-2 sequences in 16-token pages. The default is `dense`. The scheduler reserves capacity for four full contexts (144 MiB of float32 DistilGPT2 KV). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for Hugging Face dense attention. Temporary dense tensors consume additional memory. In paged mode the prefix LRU retains references in the same pool across request groups. Its byte budget charges full pages per entry, including shared pages. Active appends can evict prefix entries early when the pool fills. Cancellation releases the active row while other owners retain their references. Public mode disables cross-request retention.
 
 The M4 churn benchmark generates 24 tokens for one long request alongside 12 shorter requests. All output IDs matched across backends. Times below are median milliseconds with observed ranges across four alternating trials per backend after warm-up. Total time includes initial prefill and group construction and excludes tokenization and HTTP. A separate instrumented pass timed 23 cache gathers, synchronizing MPS at both boundaries.
 
@@ -165,6 +165,14 @@ The M4 churn benchmark generates 24 tokens for one long request alongside 12 sho
 | [MPS](benchmarks/paged-m4-mps.json) | 384 (379–400) | 442 (436–450) | 3.73 |
 
 Run `python -m benchmarks.paged --device mps --output /tmp/paged-mps.json` or substitute `cpu` and a new output path. This backend measures the cost of paged storage with dense attention. Both devices completed this workload faster with the dense backend.
+
+### Shared pages and copy-on-write
+
+An allocator microbenchmark uses synthetic float32 DistilGPT2 KV tensors on the M4. Four rows fork a retained 63-token sequence in a 20-page pool, then each appends one token. The independent-row comparison duplicates the same prefix before timing. Sharing occupied 4 physical pages before append and 8 afterward, versus 20 in both phases for independent rows. Unused token slots in occupied pages went from 1 to 1 with sharing and from 5 to 1 with independent rows. The pool reserved 11.25 MiB throughout.
+
+Four partial-tail copies moved 2,211,840 additional tensor bytes. Median / nearest-rank p95 time for all four appends was 122 / 127 µs shared and 27 / 34 µs independent on [CPU](benchmarks/paged-sharing-m4-cpu.json), and 524 / 739 µs shared and 316 / 490 µs independent on [MPS](benchmarks/paged-sharing-m4-mps.json). Each mode had one warm-up and 20 alternating measured trials. MPS synchronized before and after the timed appends. Timings exclude prefix construction, verification and model execution. The workload exercises a partial tail deliberately. Actual copying depends on how many prefix positions each batch can skip.
+
+Run `python -m benchmarks.paged_sharing --device mps --output /tmp/paged-sharing.json` with a new output path.
 
 ## Reproduce measurements
 

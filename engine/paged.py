@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 
 import torch
 
+from engine.prefix import PrefixCache
+
 
 @dataclass
 class _Sequence:
@@ -18,21 +20,30 @@ class PagedKVPool:
         self._pages = torch.empty((blocks, layers, 2, heads, block_size, width),
                                   dtype=dtype, device=device)
         self.block_size = block_size
+        self.block_bytes = self._pages[0].nbytes
+        self.cow_bytes = 0
         self._free = list(reversed(range(blocks)))
         self._refs = [0] * blocks
         self._sequences = {}
 
-    def create(self, key, *, share_from=None):
+    def create(self, key, *, share_from=None, length=None):
         """Fork the current prefix, including its possibly partial tail."""
         if key is None or key in self._sequences:
             raise ValueError("Expected a new non-null sequence key")
         sequence = _Sequence()
         if share_from is not None:
             parent = self._sequences[share_from]
-            sequence = _Sequence(parent.blocks.copy(), parent.length)
+            length = parent.length if length is None else length
+            if not 0 <= length <= parent.length:
+                raise ValueError("Invalid shared prefix length")
+            count = (length + self.block_size - 1) // self.block_size
+            sequence = _Sequence(parent.blocks[:count], length)
             for block in sequence.blocks:
                 self._refs[block] += 1
         self._sequences[key] = sequence
+
+    def length(self, key):
+        return self._sequences[key].length
 
     def release(self, key):
         """Drop this sequence's references on completion or cancellation."""
@@ -65,6 +76,7 @@ class PagedKVPool:
             old = sequence.blocks[-1]
             tail = reserved[0] if cow else old
             if cow:
+                self.cow_bytes += offset * (self.block_bytes // size)
                 self._pages[tail, ..., :offset, :].copy_(self._pages[old, ..., :offset, :])
             targets.append(tail)
         targets.extend(reserved[int(cow):])
@@ -114,6 +126,7 @@ class PagedBatchStorage:
         self.pool = PagedKVPool(max_rows * blocks_per_row, block_size, config.n_layer,
                                 config.n_head, config.n_embd // config.n_head,
                                 dtype=model.dtype, device=model.device)
+        self.prefixes = None
         self.rows = []
         self.next_key = 0
 
@@ -123,25 +136,82 @@ class PagedBatchStorage:
                 self.pool.release(key)
         self.rows = [self.rows[i] for i in keep]
 
-    def materialize(self, lengths):
+    def add_row(self, source=None, length=None):
+        key = self.next_key
+        self.next_key += 1
+        self.pool.create(key, share_from=source, length=length)
+        self.rows.append(key)
+        return key
+
+    def materialize(self, lengths, keys=None):
         from transformers import DynamicCache
 
         width = max(lengths)
         rows = [torch.nn.functional.pad(self.pool.read(key), (0, 0, width - length, 0))
-                for key, length in zip(self.rows, lengths, strict=True)]
+                for key, length in zip(self.rows if keys is None else keys, lengths, strict=True)]
         batch = torch.stack(rows, dim=2)  # layers, K/V, rows, heads, positions, width
         return DynamicCache((layer[0], layer[1]) for layer in batch)
 
     def save(self, cache, lengths, *, arrivals):
         for i, length in enumerate(lengths):
-            if arrivals:
-                key = self.next_key
-                self.next_key += 1
-                self.pool.create(key)
-                self.rows.append(key)
+            if arrivals and self.prefixes is None:
+                key = self.add_row()
+            elif arrivals:
+                key = self.rows[len(self.rows) - len(lengths) + i]
             else:
                 key = self.rows[i]
-            count = length if arrivals else 1
+            count = length - self.pool.length(key) if arrivals else 1
             chunk = torch.stack([torch.stack([t[i, :, -count:] for t in (layer.keys, layer.values)])
                                  for layer in cache.layers])
-            self.pool.append(key, chunk)
+            while True:
+                try:
+                    self.pool.append(key, chunk)
+                    break
+                except BufferError:
+                    if self.prefixes is None or not self.prefixes.entries:
+                        raise
+                    self.prefixes.evict()
+
+
+class PagedPrefixCache(PrefixCache):
+    """LRU of immutable prefix references into the worker's active KV pool."""
+
+    def __init__(self, storage, budget, block=64):
+        super().__init__(budget, block)
+        self.storage = storage
+        storage.prefixes = self
+
+    def prepare(self, prompts):
+        matches = [self.match(prompt) for prompt in prompts]
+        suffix = max(len(p) - n for p, (_, n) in zip(prompts, matches))
+        skips = [max(0, len(p) - suffix) for p in prompts]
+        keys = []
+        for (source, _), skip in zip(matches, skips):
+            if skip:
+                self.entries.move_to_end(source)
+            keys.append(self.storage.add_row(source if skip else None, skip))
+        self.requests += len(prompts)
+        self.hits += sum(n > 0 for n in skips)
+        self.reused += sum(skips)
+        return suffix, self.storage.materialize(skips, keys) if any(skips) else None
+
+    def evict(self):
+        key, charge = self.entries.popitem(last=False)
+        self.storage.pool.release(key)
+        self.bytes -= charge
+        self.evictions += 1
+
+    def remember(self, prompts, cache):
+        pool = self.storage.pool
+        for prompt, row in zip(prompts, self.storage.rows[-len(prompts):], strict=True):
+            key = self.key(prompt)
+            if not key or key in self.entries:
+                continue
+            charge = ((len(key) + pool.block_size - 1) // pool.block_size) * pool.block_bytes
+            if charge > self.budget:
+                continue
+            while self.bytes + charge > self.budget:
+                self.evict()
+            pool.create(key, share_from=row, length=len(key))
+            self.entries[key] = charge
+            self.bytes += charge
