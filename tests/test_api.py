@@ -212,3 +212,47 @@ def test_playground_assets(monkeypatch):
         scripts = re.findall(r'src="(/assets/[^"]+\.js)"', page.text)
         assert scripts and all(client.get(path).status_code == 200 for path in scripts)
         assert client.get("/docs").status_code == 200
+
+
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+def test_cancel_during_partial_prefill(monkeypatch, backend):
+    from types import SimpleNamespace
+    from transformers import GPT2Config, GPT2LMHeadModel
+    from engine.decode import steps
+    import torch
+
+    monkeypatch.setenv("SCHED_TOKEN_BUDGET", "2")
+    monkeypatch.setenv("KV_BACKEND", backend)
+    model = GPT2LMHeadModel(GPT2Config(n_layer=1, n_head=1, n_embd=8,
+                                      n_positions=32, vocab_size=32)).eval()
+    tokenizer = SimpleNamespace(encode=lambda s: [int(c) for c in s], eos_token_id=None,
+                                decode=lambda *a, **kw: "")
+
+    async def check():
+        scheduler = api.Scheduler(model, tokenizer)
+        def submit(prompt):
+            return scheduler.submit(api.Generation(prompt=prompt, max_new_tokens=3))
+        short, long, waiting = [submit(p) for p in ("1", "2345678", "321")]
+        turns = []
+
+        def trace(jobs, work, tokens):
+            turns.append(work)
+            assert sum(count for _, _, count in work) <= 2
+            if len(turns) == 2:
+                scheduler.cancel(long)
+        scheduler.trace = trace
+        worker = asyncio.create_task(scheduler.run())
+        try:
+            for job in (short, waiting):
+                events = [await asyncio.wait_for(job.events.get(), 5) for _ in range(3)]
+                expected = [t.item() for t, _ in steps(model, torch.tensor([job.ids]), 3)]
+                assert [e["token_id"] for e in events] == expected
+            assert not long.generated and long.events.empty()
+            assert turns[1] == [(0, "decode", 1), (1, "prefill", 1)]
+            assert scheduler.active == 0
+            if scheduler.storage:
+                assert scheduler.storage.pool.stats()["used_blocks"] == 0
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(check())

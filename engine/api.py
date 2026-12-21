@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
+from engine.chunked import ChunkedBatch
 from engine.continuous import ContinuousBatch
 from engine.decode import load_model
 from engine.prefix import PrefixCache
@@ -53,6 +54,10 @@ class Scheduler:
         if backend not in ("dense", "paged"):
             raise ValueError("KV_BACKEND must be dense or paged")
         self.storage = PagedBatchStorage(model, 4) if backend == "paged" else None
+        self.token_budget = int(os.getenv("SCHED_TOKEN_BUDGET", "0"))
+        if self.token_budget < 0:
+            raise ValueError("SCHED_TOKEN_BUDGET must be nonnegative")
+        self.trace = None
         self.admissions = deque()
         budget = 0 if self.public else int(os.getenv("PREFIX_CACHE_MIB", "64"))
         budget *= 1024**2
@@ -118,7 +123,7 @@ class Scheduler:
                 self.active = 0
                 await self.ready.wait()
                 await asyncio.sleep(.005)
-            while len(jobs) < 4 and self.waiting:
+            while len(jobs) < min(4, self.token_budget or 4) and self.waiting:
                 arrival, _ = self.waiting.popitem(last=False)
                 self.metrics.wait.observe(perf_counter() - arrival.admitted)
                 jobs.append(arrival)
@@ -130,13 +135,25 @@ class Scheduler:
             survivors = []
             try:
                 if group is None:
-                    group = ContinuousBatch(self.model, self.prefixes, storage=self.storage)
+                    if self.token_budget:
+                        group = ChunkedBatch(self.model, self.prefixes, self.storage, self.token_budget)
+                    else:
+                        group = ContinuousBatch(self.model, self.prefixes, storage=self.storage)
                 tokens = await asyncio.to_thread(
                     group.advance, keep, [j.ids for j in jobs[len(keep):]],
                     [j.options.temperature for j in jobs], [j.generator for j in jobs],
                 )
+                if self.trace:
+                    work = group.work if self.token_budget else [
+                        (i, "decode", 1) if i < len(keep) else (i, "prefill", len(job.ids))
+                        for i, job in enumerate(jobs)
+                    ]
+                    self.trace(jobs, work, tokens)
                 for i, (job, token) in enumerate(zip(jobs, tokens, strict=True)):
                     if job.cancelled.is_set():
+                        continue
+                    if token is None:
+                        survivors.append((i, job))
                         continue
                     job.generated.append(token)
                     reason = None

@@ -161,16 +161,19 @@ class PagedBatchStorage:
             else:
                 key = self.rows[i]
             count = length - self.pool.length(key) if arrivals else 1
-            chunk = torch.stack([torch.stack([t[i, :, -count:] for t in (layer.keys, layer.values)])
-                                 for layer in cache.layers])
-            while True:
-                try:
-                    self.pool.append(key, chunk)
-                    break
-                except BufferError:
-                    if self.prefixes is None or not self.prefixes.entries:
-                        raise
-                    self.prefixes.evict()
+            self.append_cache(key, cache, i, count)
+
+    def append_cache(self, key, cache, row, count):
+        chunk = torch.stack([torch.stack([t[row, :, -count:] for t in (layer.keys, layer.values)])
+                             for layer in cache.layers])
+        while True:
+            try:
+                self.pool.append(key, chunk)
+                break
+            except BufferError:
+                if self.prefixes is None or not self.prefixes.entries:
+                    raise
+                self.prefixes.evict()
 
 
 class PagedPrefixCache(PrefixCache):
@@ -201,9 +204,10 @@ class PagedPrefixCache(PrefixCache):
         self.bytes -= charge
         self.evictions += 1
 
-    def remember(self, prompts, cache):
+    def remember(self, prompts, cache, *, rows=None):
         pool = self.storage.pool
-        for prompt, row in zip(prompts, self.storage.rows[-len(prompts):], strict=True):
+        rows = self.storage.rows[-len(prompts):] if rows is None else rows
+        for prompt, row in zip(prompts, rows, strict=True):
             key = self.key(prompt)
             if not key or key in self.entries:
                 continue

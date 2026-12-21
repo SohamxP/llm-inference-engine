@@ -39,7 +39,9 @@ def test_concurrent_generation(monkeypatch, backend):
 
 @pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
 @pytest.mark.parametrize("backend", ["dense", "paged"])
-def test_shared_prefix_across_requests(monkeypatch, backend):
+@pytest.mark.parametrize("budget", [0, 17])
+def test_shared_prefix_across_requests(monkeypatch, backend, budget):
+    monkeypatch.setenv("SCHED_TOKEN_BUDGET", str(budget))
     monkeypatch.setenv("KV_BACKEND", backend)
     monkeypatch.setenv("PREFIX_CACHE_MIB", "64")
     import torch

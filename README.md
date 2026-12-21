@@ -153,6 +153,23 @@ Prompts allow 1–4096 characters. Each request reserves its own output budget o
 
 Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Use the default mode only on trusted local networks.
 
+## Token-budget scheduling
+
+Set `SCHED_TOKEN_BUDGET` to a positive number of model input tokens per worker turn to enable chunked prefill. Zero selects the default continuous batcher. The worker admits from the FIFO queue up to the smaller of four rows and the token budget. Each decoding row gets one token first. Prefilling rows split the remaining budget, passing unused allowance to later rows. Each admitted row advances every turn. Cached prefix positions consume no forward-token allowance. The existing context, queue and prefix-memory limits apply independently.
+
+Each chunked row keeps its own position and uses an unpadded model forward. Partial prompts produce no stream event and consume no sampling RNG. The worker publishes completed predictions after the turn and drops cancelled rows before the next turn. Both dense and paged KV backends support this mode.
+
+On an M4 MacBook Air, an eight-request mixed burst produced these median times across four measured trials per policy after warm-up. Inputs ranged from 6 to 256 tokens. The first request had 6 input tokens and requested 12 output tokens.
+
+| Scheduler | First prediction ready for first request | Whole burst complete (observed range) | Most input tokens in a turn |
+|---|---:|---:|---:|
+| Continuous batching | 52.75 ms | 187.35 ms (184.89–188.80) | 306 |
+| 32-token budget | 29.24 ms | 480.08 ms (475.53–503.57) | 32 |
+
+Chunking delivered the first short prompt's prediction earlier, while separate row forwards increased burst completion time. Timings start before submission, include tokenization and the worker's initial collection window, and end at synchronized model-turn boundaries. They exclude HTTP. The benchmark uses pinned float32 DistilGPT2, dense KV, disabled prefix reuse and alternating policy order. Every output matched independent greedy decoding. The [raw MPS traces](benchmarks/scheduling-m4-mps.json) record request index, phase, input token count and emitted rows per turn.
+
+Reproduce with `python -m benchmarks.scheduling --device mps --output /tmp/scheduling-mps.json` using a fresh output path.
+
 ## Experimental paged KV storage
 
 Set `KV_BACKEND=paged` when starting the server to store active GPT-2 sequences in 16-token pages. The default is `dense`. The scheduler reserves capacity for four full contexts (144 MiB of float32 DistilGPT2 KV). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for Hugging Face dense attention. Temporary dense tensors consume additional memory. In paged mode the prefix LRU retains references in the same pool across request groups. Its byte budget charges full pages per entry, including shared pages. Active appends can evict prefix entries early when the pool fills. Cancellation releases the active row while other owners retain their references. Public mode disables cross-request retention.

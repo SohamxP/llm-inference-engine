@@ -4,7 +4,7 @@
 |---|---|---|
 | 1 | Reproducible baseline | Verified dense KV on native MPS. See evidence below. |
 | 2 | Paged KV storage | Verified opt-in continuous decoding, shared-prefix page retention, eviction and copy-on-write on the M4. |
-| 3 | Scheduling | FIFO admission and continuous batching exist in engine/api.py. Token budgets, chunked prefill, fairness and traces remain. |
+| 3 | Scheduling | Opt-in token budgets and chunked prefill verified. Waiting-request fairness, KV-aware admission and broader policy comparisons remain. |
 | 4 | Modern architecture | DistilGPT2 supported. Add a small GQA/RoPE model and reference checks. |
 | 5 | GPU optimization | CPU churn profile exists. Profile paged execution before choosing kernels or quantization. CUDA validation pending hardware. |
 | 6 | Serving benchmarks | benchmarks/http.py covers loopback bursts. Add arrival-rate, sustained load, goodput and compatible external baselines. |
@@ -29,4 +29,8 @@ The `KV_BACKEND=paged` server path in engine/continuous.py gathers active pages 
 
 Paged prefix entries now hold reference-counted block tables in the scheduler-owned pool. Eviction releases the entry under prefix-budget or active-allocation pressure. The full Python suite passed 56 tests, including cross-group hits, cancellation/refill, live references under eviction and token equivalence. A four-row allocator workload occupied 4 of 20 pages after forking and 8 after divergent writes. [Protocol and raw CPU/MPS samples](../README.md#shared-pages-and-copy-on-write).
 
-**Next task:** Implement token-budget admission and chunked prompt prefill alongside active decode, preserving per-request positions, cancellation and bounded KV use. Compare with the existing scheduler on mixed-length bursts and record scheduling traces.
+## Scheduling
+
+`engine/chunked.py` implements decode-first turns and bounded prefill across active requests. The existing continuous batcher remains the default. The [mixed-burst protocol and results](../README.md#token-budget-scheduling) include reproducible commands and raw turn traces. The full offline model and HTTP suite passed 60 tests, including cancellation mid-prefill and cross-request prefix reuse with both KV backends.
+
+**Next task:** Add KV-aware admission and measure waiting-request fairness under sustained mixed arrivals. Compare FIFO serial, fixed batches, continuous and chunked policies on equivalent workloads, including overload and cancellation.
