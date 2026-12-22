@@ -2,7 +2,7 @@
 
 [Open the live demo](https://inference.sohampanchal.dev/) · [API docs](https://inference.sohampanchal.dev/docs) · [Public measurements](#preliminary-public-http-measurements)
 
-A text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. Hugging Face supplies the DistilGPT2 model, tokenizer and attention implementation.
+A text completion server that batches requests between tokens, reuses attention keys and values, and streams results over HTTP. The generation loop runs in PyTorch on Apple Silicon or CPU. DistilGPT2 is the default. The server also supports the pinned SmolLM2-135M decoder.
 
 [Run locally](#run-locally) · [Docker](#docker-on-cpu) · [Architecture](#architecture) · [Benchmarks](#reproduce-measurements) · [Tests](#verify-the-build)
 
@@ -14,7 +14,7 @@ On an M4 MacBook Air using MPS and float32 DistilGPT2, the biggest gains depende
 
 | Change | Workload | Before | After |
 |---|---|---:|---:|
-| [Reuse KV tensors](#reproduce-measurements) | Median time to generate 32 tokens after a 192-token prompt | 730 ms | 159 ms |
+| [Reuse KV tensors](#reproduce-measurements) | Median time to generate 32 tokens after a 192-token prompt | 713 ms | 159 ms |
 | [Batch four prompts](#reproduce-measurements) | Median aggregate generation throughput | 201 tok/s | 603 tok/s |
 | [Refill slots between tokens](#continuous-batching) | Median request completion in a mixed burst of eight | 371 ms | 134 ms |
 
@@ -147,20 +147,117 @@ Follow a request through [admission and streaming](engine/api.py), [batch update
 
 ## Scheduling and limits
 
-One process loads one model. A FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. FastAPI caps request bodies at 64 KiB before JSON parsing. Larger bodies return HTTP 413, including chunked uploads. The byte count includes JSON escaping, whitespace and all fields.
+One process loads one model. By default a FIFO queue holds 16 waiting requests. An idle worker waits 5 ms after taking the first request, then takes up to three more and runs inference off the event loop. Between tokens it admits waiting requests into free slots. The health endpoint reports active and queued counts. A full queue returns HTTP 503. FastAPI caps request bodies at 64 KiB before JSON parsing. Larger bodies return HTTP 413, including chunked uploads. The byte count includes JSON escaping, whitespace and all fields.
 
 Prompts allow 1–4096 characters. Each request reserves its own output budget of 1–128 tokens. The prompt token count plus `max_new_tokens` must fit the 1,024-token context. A request for one token can use 1,023 prompt tokens, the default 32 allows 992, and 128 allows 896. Invalid lengths return HTTP 422 before queue admission.
 
-Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. This implementation assumes dense GPT-2 attention. Use the default mode only on trusted local networks.
+Left padding aligns the last real token in each prompt. Attention masks hide padding and cumulative masks assign positions starting at zero. After prefill, each step sends one new token per row with the previous cache. When rows finish or disconnect, the worker selects the remaining cache rows and trims shared left padding. It prefills arrivals separately, then left-pads and combines the two KV caches for the next step. Copying cache tensors and prefilling long arrivals can delay active streams. Use the default mode only on trusted local networks.
+
+## Token-budget scheduling
+
+Set `SCHED_TOKEN_BUDGET` to a positive number of model input tokens per worker turn to enable chunked prefill. Zero selects the default continuous batcher. The worker admits up to the smaller of four rows and the token budget. Each decoding row gets one token first. Prefilling rows split the remaining budget, passing unused allowance to later rows. Each admitted row advances every turn. Cached prefix positions consume no forward-token allowance. The existing context, queue and prefix-memory limits apply independently.
+
+Each chunked row keeps its own position and uses an unpadded model forward. Partial prompts produce no stream event and consume no sampling RNG. The worker publishes completed predictions after the turn and drops cancelled rows before the next turn. Both dense and paged KV backends support this mode.
+
+On an M4 MacBook Air, an eight-request mixed burst produced these median times across four measured trials per policy after warm-up. Inputs ranged from 6 to 256 tokens. The first request had 6 input tokens and requested 12 output tokens.
+
+| Scheduler | First prediction ready for first request | Whole burst complete (observed range) | Most input tokens in a turn |
+|---|---:|---:|---:|
+| Continuous batching | 52.75 ms | 187.35 ms (184.89–188.80) | 306 |
+| 32-token budget | 29.24 ms | 480.08 ms (475.53–503.57) | 32 |
+
+Chunking delivered the first short prompt's prediction earlier, while separate row forwards increased burst completion time. Timings start before submission, include tokenization and the worker's initial collection window, and end at synchronized model-turn boundaries. They exclude HTTP. The benchmark uses pinned float32 DistilGPT2, dense KV, disabled prefix reuse and alternating policy order. Every output matched independent greedy decoding. The [raw MPS traces](benchmarks/scheduling-m4-mps.json) record request index, phase, input token count and emitted rows per turn.
+
+Reproduce with `python -m benchmarks.scheduling --device mps --output /tmp/scheduling-mps.json` using a fresh output path.
+
+### KV capacity and waiting-request fairness
+
+Set `SCHED_KV_TOKENS` to a positive number of KV token slots to bound active admissions. Zero preserves the default capacity. A row reserves its input length plus its output limit minus one. Paged reservations round each row up to 16-token pages and limit the physical pool to the configured number of whole pages. Dense continuous batches reserve the longest projected row times the row count for padding. Dense chunked mode sums unpadded row reservations. Temporary forward tensors, model weights and dense prefix snapshots are outside this limit.
+
+An individually oversized request returns 422 before queueing. Requests that fit alone can wait for active rows to finish. When an older waiter cannot fit, at most two younger requests may pass it before admission pauses to let active rows drain. Cancellation and early completion remove the row from the next admission calculation. This bounds overtaking by admission count. Wall-clock wait still depends on model service time.
+
+`SCHED_POLICY=serial` runs one FIFO request at a time. `fixed` fills a cohort and waits for it to finish before admitting another. The default `continuous` refills between turns and supports `SCHED_TOKEN_BUDGET` for chunking.
+
+On the M4, each policy received the same 44 offered requests per trial: 20 at startup and one every 25 ms for the next 600 ms. The workload selected one active and one queued request for cancellation. Four measured trials followed one warm-up per policy, rotating execution order. All policies used float32 DistilGPT2, a 192-slot paged pool, disabled prefix reuse, a 16-request queue and identical greedy reference outputs. Chunked used 32 forward tokens per turn.
+
+| Policy | Completed / 176 offered | Queue-full rejections | Median wait, long / short (ms) | p95 wait (ms) | Median final turn (ms) |
+|---|---:|---:|---:|---:|---:|
+| Serial FIFO | 105 | 63 | 786 / 794 | 1177 | 1627 |
+| Fixed batch | 152 | 16 | 378 / 306 | 432 | 1028 |
+| Continuous | 156 | 12 | 251 / 216 | 341 | 884 |
+| Chunked | 121 | 47 | 606 / 493 | 784 | 1304 |
+
+Each policy also cancelled eight requests across the four trials. Waits pool completed requests from enqueue to worker admission. Long prompts had 96 or 112 tokens and short prompts had 6–32. The p95 uses nearest rank. Final-turn time starts at the first submission and includes tokenization and GPU synchronization. Overload changes which requests complete, so the latency columns describe different accepted subsets. These are local worker timings over a short overload window.
+
+Reproduce with `python -m benchmarks.admission --device mps --output /tmp/admission.json` using a new output path. The [raw admission traces](benchmarks/admission-m4-mps.json) include scheduled and actual arrivals, outcomes, wait times, bypass counts, turn timestamps and KV reservations.
+
+## Experimental paged KV storage
+
+Set `KV_BACKEND=paged` when starting the server to store active sequences in 16-token pages. The default is `dense`. The default DistilGPT2 pool holds four full contexts (144 MiB in float32). The worker releases departed rows and appends only new KV positions for survivors. Before each decode it gathers and left-pads live rows for the model’s dense attention operation. Temporary dense tensors consume additional memory. In paged mode the prefix LRU retains references in the same pool across request groups. Its byte budget charges full pages per entry, including shared pages. Active appends can evict prefix entries early when the pool fills. Cancellation releases the active row while other owners retain their references. Public mode disables cross-request retention.
+
+The M4 churn benchmark generates 24 tokens for one long request alongside 12 shorter requests. All output IDs matched across backends. Times below are median milliseconds with observed ranges across four alternating trials per backend after warm-up. Total time includes initial prefill and group construction and excludes tokenization and HTTP. A separate instrumented pass timed 23 cache gathers, synchronizing MPS at both boundaries.
+
+| Device and samples | Dense total ms | Paged total ms | Median gather ms |
+|---|---:|---:|---:|
+| [CPU](benchmarks/paged-m4-cpu.json) | 616 (613–630) | 686 (682–701) | 4.78 |
+| [MPS](benchmarks/paged-m4-mps.json) | 384 (379–400) | 442 (436–450) | 3.73 |
+
+Run `python -m benchmarks.paged --device mps --output /tmp/paged-mps.json` or substitute `cpu` and a new output path. This backend measures the cost of paged storage with dense attention. Both devices completed this workload faster with the dense backend.
+
+### Shared pages and copy-on-write
+
+An allocator microbenchmark uses synthetic float32 DistilGPT2 KV tensors on the M4. Four rows fork a retained 63-token sequence in a 20-page pool, then each appends one token. The independent-row comparison duplicates the same prefix before timing. Sharing occupied 4 physical pages before append and 8 afterward, versus 20 in both phases for independent rows. Unused token slots in occupied pages went from 1 to 1 with sharing and from 5 to 1 with independent rows. The pool reserved 11.25 MiB throughout.
+
+Four partial-tail copies moved 2,211,840 additional tensor bytes. Median / nearest-rank p95 time for all four appends was 122 / 127 µs shared and 27 / 34 µs independent on [CPU](benchmarks/paged-sharing-m4-cpu.json), and 524 / 739 µs shared and 316 / 490 µs independent on [MPS](benchmarks/paged-sharing-m4-mps.json). Each mode had one warm-up and 20 alternating measured trials. MPS synchronized before and after the timed appends. Timings exclude prefix construction, verification and model execution. The workload exercises a partial tail deliberately. Actual copying depends on how many prefix positions each batch can skip.
+
+Run `python -m benchmarks.paged_sharing --device mps --output /tmp/paged-sharing.json` with a new output path.
+
+## Serve SmolLM2-135M
+
+Start the local server from the repository root. The loader selects MPS when available and otherwise uses CPU. The first start downloads the pinned checkpoint and tokenizer. The stock offline Docker image bundles DistilGPT2.
+
+```sh
+ENGINE_MODEL=smollm2-135m KV_BACKEND=paged python -m uvicorn engine.api:app
+```
+
+`GET /engine` reports the loaded model, device, parameter count and architectural context (8192 for SmolLM2). On the 16 GB M4, the default SmolLM2 admission limit is 2048 KV token slots across active requests. Its float32 paged pool reserves exactly 90 MiB using three KV heads per layer. Model weights, attention temporaries and runtime allocations consume additional memory. Set `SCHED_KV_TOKENS` to override the reservation limit. Explicit zero permits four full contexts and raises paged storage to 1440 MiB. The default continuous scheduler and opt-in chunked scheduler both support prefix reuse.
+
+With the checkpoint cached, run `HF_HUB_OFFLINE=1 RUN_SMOLLM_TESTS=1 python -m pytest -q tests/test_integration.py -k smollm`. Each case checks HTTP streaming, then admits a fifth request while earlier rows are still decoding. Greedy outputs match independent Hugging Face generation with full-history recomputation across both KV backends and both scheduling modes.
+
+## SmolLM2 decoder validation
+
+The decoder uses the Apache-2.0 SmolLM2-135M base checkpoint. Weights and tokenizer share the pinned revision. Hugging Face supplies projections, normalization, MLPs, embeddings and the output head. The engine applies rotary positions, builds the causal and padding mask, updates each layer's cache and maps query heads to KV heads for PyTorch attention. [Pinned model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/README.md) · [Checkpoint configuration](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/blob/93efa2f097d58c2a74874c7e644dbc9b0cee75a2/config.json)
+
+Each of 30 layers stores rotated keys and unrotated values shaped `[batch, 3, cached positions, 64]`. Nine query heads share those three KV heads. Multi-token prefill temporarily expands KV heads. Single-token decode groups the three query heads that share each KV head along the query-position axis of PyTorch attention. All three queries have the same causal and padding mask for that position. RoPE positions count valid tokens from zero per row. Causality follows physical cache columns, and the key mask hides left padding. This also supports multi-token chunks following an existing cache.
+
+Run `python -m benchmarks.smollm_check --device cpu --output /tmp/smollm-cpu.json` with a fresh output path, or select `mps` on Apple Silicon. The first run downloads the pinned checkpoint. Two unequal prompts generated eight greedy predictions each in float32. Every prediction matched an independent unpadded Hugging Face forward on the full history. Maximum absolute last-token logit differences were 0.00004244 on [CPU](benchmarks/smollm-m4-cpu.json) and 0.00002766 on [MPS](benchmarks/smollm-m4-mps.json). These checks cover short sequences. CUDA verification is pending.
+
+### M4 paged decode profile
+
+One 576-token prompt remained active while 12 shorter requests turned over. Both variants used the same pinned float32 SmolLM2 weights, a 2048-slot paged pool and four batch slots. Across six alternating paired trials after warm-up, median workload time fell from **1084.6 to 980.4 ms** (9.6%) when single-token decode used grouped queries directly. The observed ranges were 1068.9–1102.9 and 974.9–1166.7 ms. The grouped path was slower in one pair. All 60 output IDs matched dense greedy decoding in every run.
+
+A separate diagnostic run fenced MPS before and after each selected operation. The table shows cumulative host-call time plus the trailing fence, in milliseconds for one workload. The initial fence drains earlier work and is recorded separately in the artifact. Per-operation fences change command batching, so these times cannot be added to predict the uninstrumented speedup.
+
+| Operation | Expanded KV | Grouped decode |
+|---|---:|---:|
+| Read active pages | 28.6 | 28.4 |
+| Left-pad gathered rows | 33.6 | 37.2 |
+| Expand KV heads | 542.6 (1980 calls) | 143.3 (600 calls) |
+| Pack and append new KV | 40.1 | 33.8 |
+| Return token IDs to host | 4.8 | 4.4 |
+
+Across the 24 token transfers the initial fence waited 5.0 ms with expanded KV and 4.9 ms with grouped decode. Other fences had already drained much of the pending work. End-to-end trials fence only at workload boundaries, include pool construction and prefill, and exclude loading, tokenization and HTTP. Run `python -m benchmarks.paged_profile --output /tmp/paged-gqa.json` on native MPS using a fresh output path. [Raw paired samples, per-step timings and fence breakdown](benchmarks/paged-gqa-m4-mps.json)
 
 ## Reproduce measurements
 
 ```sh
 python learning/07_pretrained_inference.py
-python -m benchmarks.cache --device mps --runs 10
+python -m benchmarks.cache --device mps --runs 10 --output /tmp/cache-rerun.json
 python -m benchmarks.cache --device cpu --runs 3
 python -m benchmarks.batch
 ```
+
+The [paired MPS samples and environment](benchmarks/cache-m4-mps.json) support the cache table below. Other local benchmark summaries are historical measurements without archived per-run samples.
 
 Apple M4 MacBook Air, float32 DistilGPT2, 81,912,576 parameters (312.47 MiB of weights). The original six-token baseline generated 32 tokens beginning with “ not yet clear.” followed by newlines. One MPS run measured 8.34 ms to first token, 469 ms total and 68.25 tokens/s.
 
@@ -168,12 +265,12 @@ The paired benchmark repeats the six-token prompt 1, 8 or 32 times, warms each m
 
 | MPS prompt tokens | Cache | First token ms | Decode ms/token | Total ms | p95 total ms | Tokens/s |
 |---:|:---|---:|---:|---:|---:|---:|
-| 6 | off | 6.71 | 10.24 | 324.32 | 536.20 | 98.68 |
-| 6 | on | 7.30 | 4.41 | 144.44 | 159.45 | 221.56 |
-| 48 | off | 12.27 | 12.61 | 403.04 | 1422.75 | 79.40 |
-| 48 | on | 11.78 | 4.64 | 155.98 | 171.66 | 205.17 |
-| 192 | off | 20.54 | 22.90 | 730.40 | 1291.62 | 43.81 |
-| 192 | on | 20.58 | 4.47 | 159.26 | 216.36 | 200.93 |
+| 6 | off | 6.80 | 10.63 | 336.46 | 477.89 | 95.11 |
+| 6 | on | 6.72 | 4.37 | 142.22 | 154.61 | 225.01 |
+| 48 | off | 10.76 | 11.68 | 372.82 | 529.70 | 85.84 |
+| 48 | on | 11.16 | 4.23 | 142.26 | 158.41 | 224.95 |
+| 192 | off | 20.14 | 22.32 | 712.72 | 932.63 | 44.90 |
+| 192 | on | 21.02 | 4.44 | 158.73 | 175.00 | 201.61 |
 
 For 192 input tokens, CPU median total time fell from 1199 to 224 ms in three runs. The last cache contains 223 positions because the final prediction has yet to be fed back. Each of six layers stores keys and values shaped (1, 12, 223, 64), totaling 8,220,672 bytes. MPS allocation readings are snapshots after runs. Neither these readings nor weight or KV sizes measure peak memory.
 
@@ -276,3 +373,118 @@ The previous implementation rebuilt a Transformers DynamicCache after selecting 
 Step medians pool each category across runs. Total is the median sum of 23 steps per run, excluding initial prefill and HTTP. Replacement includes prefill for new arrivals. Shrink means rows left without replacements. Separate before and after runs used the same workload. A second revised MPS run measured 256.73 ms total. To reproduce the original, run the same benchmark file with the engine from commit `57c1695`.
 
 `python -m benchmarks.churn --profile` profiles one full CPU run including initial prefill. Cumulative allocations attributed to all `aten::cat` calls fell from 3,208 to 1,796 MiB and `aten::index_select` from 690 to 567 MiB. These totals include model operations and repeated allocations. They do not measure peak memory or GPU traffic.
+
+## Open-loop arrival-rate and goodput benchmarks
+
+`benchmarks/load.py` sends requests on an open-loop schedule (`poisson` or `deterministic`) independent of prior completions to avoid coordinated omission. It supports `--server-url` for external endpoints or an in-process loopback server by default. After warming up and collecting single-request greedy token references, it verifies exact output IDs on completed responses, records per-request client timings and Prometheus counter deltas, evaluates SLO goodput over *all* offered requests (rejections, errors, and timeouts count as SLO failures), and estimates the empirical passing ceiling across the tested grid.
+
+Reproduce the archived native M4 MPS runs (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`, float32, `KV_BACKEND=paged`, `SCHED_POLICY=continuous`, `PREFIX_CACHE_MIB=0`, mixed shapes `16:16`, `32:24`, `64:16`, `24:24`, temperature `0`, seed `42`):
+
+```sh
+# Arrival-rate sweep (2 counter-balanced trials × 7 rates × 5 s, 1 s cooldown)
+HF_HUB_OFFLINE=1 python -m benchmarks.load --device mps --model distilgpt2 --kv-backend paged --policy continuous --prefix-cache-mib 0 --arrival poisson --rates 4,8,12,16,20,24,28 --duration 5 --trials 2 --cooldown 1 --slo-ttft-ms 250 --slo-tpot-ms 25 --slo-goodput 0.90 --max-rejection-rate 0.05 --output /tmp/load-m4-mps.json
+
+# 30 s sustained run below the knee
+HF_HUB_OFFLINE=1 python -m benchmarks.load --device mps --model distilgpt2 --kv-backend paged --policy continuous --prefix-cache-mib 0 --arrival poisson --rates 10 --duration 30 --trials 1 --cooldown 0 --slo-ttft-ms 250 --slo-tpot-ms 25 --slo-goodput 0.90 --max-rejection-rate 0.05 --output /tmp/load-sustained-m4-mps.json
+
+# Offline summary from saved raw JSON
+python -m benchmarks.load --summarize benchmarks/load-m4-mps.json
+```
+
+Target SLOs: TTFT ≤ 250 ms, TPOT ≤ 25 ms/token, attainment ≥ 90%, rejection ≤ 5%. TTFT runs from pre-POST to the first complete NDJSON event (includes HTTP, tokenization, queueing, and prefill). TPOT is the mean inter-event spacing between the first and last tokens. Goodput divides SLO-compliant completions by the scheduled arrival window (`duration_s`).
+
+From [1,147 offered requests across 14 stages](benchmarks/load-m4-mps.json) (945 completed with exact greedy match, 202 HTTP 503 rejections, 0 errors, 0 timeouts; process peak RSS 511.4 MiB; open-loop queue lag p95 0.97–2.28 ms, max 7.28 ms; Prometheus deltas matched client counts on every stage):
+
+| Target RPS | Trials | Median goodput RPS | Median completed RPS | Median out tok/s | Median SLO attainment | Median rejection | Median TTFT p95 ms | Median TPOT p95 ms | Pass |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 4 | 2 | 3.80 | 3.90 | 78.4 | 97.8% | 0.0% | 92.3 | 20.8 | yes |
+| 8 | 2 | 7.10 | 7.60 | 152.0 | 93.0% | 0.0% | 264.2 | 20.1 | yes |
+| 12 | 2 | 10.90 | 11.20 | 224.8 | 97.4% | 0.0% | 186.9 | 20.8 | yes |
+| 16 | 2 | 5.60 | 15.20 | 304.0 | 37.1% | 0.0% | 745.6 | 20.3 | no |
+| 20 | 2 | 7.10 | 19.50 | 389.6 | 36.6% | 0.0% | 700.3 | 19.3 | no |
+| 24 | 2 | 1.70 | 18.20 | 367.2 | 6.4% | 31.0% | 1282.7 | 19.7 | no |
+| 28 | 2 | 1.00 | 18.90 | 374.4 | 3.2% | 38.2% | 1190.6 | 19.7 | no |
+
+Raw throughput peaked at 19.50 rps (389.6 out tok/s) at 20 req/s, whereas SLO goodput peaked at 10.90 rps at 12 req/s before TTFT queueing pushed attainment below 40% at 16 req/s and the 16-slot waiting queue rejected 31–38% of requests at 24–28 req/s. TPOT p95 stayed between 19.3 and 20.8 ms across all rates because active execution stays bounded at four slots. Right at the knee (20 req/s), Poisson burstiness caused wide trial-to-trial variance (6.1% vs 67.0% attainment).
+
+In the [30 s sustained run at 10 req/s](benchmarks/load-sustained-m4-mps.json) (327 offered, 327 completed, 0 rejected/errors/timeouts, peak RSS 394.8 MiB, queue lag p95 1.14 ms, max 4.10 ms), goodput was 10.23 rps (218.1 out tok/s) at 93.9% SLO attainment. TTFT p50/p95/p99 was 35.7/283.1/451.7 ms; TPOT p50/p95/p99 was 9.8/18.4/20.8 ms; E2E p50/p95/p99 was 259.4/506.8/700.0 ms. First-half versus second-half medians showed no latency drift (TTFT p50 42.0→31.9 ms, TPOT p50 10.37→9.46 ms).
+
+Limitations: the default mode shares one Python process and event loop between client and server (pass `--server-url` to isolate processes); RSS includes client, Uvicorn, and model memory rather than isolated GPU tensor storage; passive cooling on the M4 MacBook Air can nudge trial-2 TPOT slightly higher; and two 5 s trials per rate provide an empirical bound for this workload rather than a production capacity guarantee.
+
+## Independent replicas and load-aware routing
+
+`engine/router.py` routes streaming `POST /generate` requests across N independent `engine/api.py` replica processes configured via `REPLICA_URLS` (or `create_router_app`). Supported `ROUTING_POLICY` modes are `round_robin`, `least_inflight`, `least_load` (default), and `p2c` (power of two choices). `least_load` scores each healthy replica as `max(inflight, active + queued)`: router-tracked `inflight` counts burst requests immediately before the next `/health` poll, while polled `active + queued` reflects direct or external contention without double counting.
+
+- `GET /health` aggregates `healthy_replicas`, `total_replicas`, `queued`, `active`, and `inflight` for compatibility with `benchmarks/load.py --server-url`.
+- `GET /replicas` exposes per-replica health, load score, and dispatched/completed/rejected/error counts.
+- `GET /metrics` exports bounded-label Prometheus series (`llm_router_healthy_replicas`, `llm_router_requests_total{replica,outcome}`, `llm_router_replica_inflight`, `llm_router_replica_active`, `llm_router_replica_queued`).
+- Responses include `X-Replica-Id`. Transport failures and non-200 `/health` responses mark a replica unhealthy until the next passing poll; zero healthy replicas returns HTTP 503. Client disconnects close the upstream stream and release `inflight`.
+
+Launch two independent CPU replicas behind a local router or run the paired routing comparison (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`, `KV_BACKEND=paged`, `PREFIX_CACHE_MIB=0`, `3` req/s deterministic arrivals for `6` s × `2` counter-balanced trials, shapes `16:8` and `24:10`, plus `3` direct background `96:48` requests sent to `replica-0` at stage start):
+
+```sh
+# Interactive local cluster
+HF_HUB_OFFLINE=1 python -m engine.replicas --replicas 2 --policy least_load --device cpu
+
+# Paired round_robin vs least_load benchmark
+HF_HUB_OFFLINE=1 python -m benchmarks.routing --replicas 2 --device cpu --rate 3 --duration 6 --trials 2 --asymmetric-bg 3 --output /tmp/routing-m4-cpu.json
+```
+
+From the [archived 2-replica CPU run](benchmarks/routing-m4-cpu.json) (all 76 foreground requests matched every replica's single-request greedy reference, 0 rejections/errors):
+
+| Policy | Trials | Dispatched `replica-0` / `replica-1` | Median TTFT p50 ms | Median TTFT p95 ms | Trial 1 / 2 TTFT p95 ms | Median E2E p95 ms | Median TPOT p95 ms |
+|:---|---:|---:|---:|---:|---:|---:|---:|
+| `round_robin` | 2 | 20 / 18 | 31.76 | 158.12 | 273.77 / 42.46 | 288.00 | 17.85 |
+| `least_load` | 2 | 16 / 22 | 31.04 | 42.97 | 42.29 / 43.65 | 177.32 | 20.31 |
+
+`least_load` shifted requests away from the contended replica (`16/22` vs `20/18`) and held TTFT p95 at 42.3–43.6 ms across both trials. Limitations: replicas are independent Uvicorn subprocesses sharing one M4 MacBook Air CPU; sample size is two 6 s trials per policy; and the background burst cleared early enough for `round_robin` trial 2 to avoid queueing.
+
+## Graceful draining, failover and fault-injection tests
+
+- **Replica draining (`engine/api.py`):** `POST /drain` marks the scheduler as draining so new `POST /generate` requests immediately return HTTP 503 (`Connection: close`, counted as `rejected`) and `GET /health` returns HTTP 503 with `{"draining": true}`, while existing active and waiting jobs finish normally. Normal non-draining `GET /health` stays HTTP 200 with `{"queued", "active"}`. Optional `DRAIN_TIMEOUT_S` lets lifespan shutdown wait for in-flight work before cancelling the worker. In `PUBLIC_DEMO=1` mode, `POST /drain`, `GET /traces`, `GET /replicas`, and `POST /replicas/{replica_id}/drain` return HTTP 404.
+- **Router draining (`engine/router.py`):** `POST /replicas/{replica_id}/drain` stops dispatching new requests to that replica, sends a best-effort `POST /drain` upstream, and lets active streams finish cleanly. Polling also recognizes HTTP 503 draining bodies without triggering error backoff.
+- **Bounded pre-first-token failover:** Before streaming begins, transport errors and HTTP 502/503/504 responses release `inflight`, mark the replica unhealthy or draining, and retry another healthy replica up to `ROUTER_MAX_FAILOVERS` (default `1`). Responses carry `X-Failover-Count`, and Prometheus exposes `llm_router_failovers_total` and `llm_router_replica_draining{replica}`. Mid-stream faults never retry or duplicate emitted tokens; the router emits `{"error": "Replica stream interrupted"}`, marks the replica unhealthy, and releases `inflight`.
+- **Cooldown and recovery threshold:** `ROUTER_COOLDOWN_S` (default `0.0`) and `ROUTER_RECOVERY_THRESHOLD` (default `1`) keep failed replicas out of rotation until cooldown expires and consecutive `/health` checks succeed, preventing flapping.
+
+`tests/test_resilience.py` exercises graceful replica drain, router drain with live stream completion, stale-state 503 draining failover, cooldown/recovery-threshold anti-flapping, mid-stream drop without duplicate tokens, and abrupt `SIGTERM` termination of a real DistilGPT2 CPU replica subprocess behind the router.
+
+## Distributed tracing and observability
+
+`engine/tracing.py` implements zero-dependency W3C Trace Context (`traceparent` / `X-Trace-Id`) propagation and a thread-safe bounded span ring buffer (`TRACE_MAX_SPANS`, default `512`, optional `TRACE_JSONL_PATH` export). Prompts, generated text, token IDs, and client identifiers are never recorded in span attributes or metric labels.
+
+- **Router (`engine/router.py`):** Emits `router.generate` spans (`policy`, `replica`, `failovers`, `status_code`, `outcome`, `ttft_ms`), forwards a child `traceparent` to the selected replica, returns `traceparent` and `X-Trace-Id` headers, exposes `GET /traces?trace_id=...&limit=...`, and exports `llm_router_ttft_seconds` and `llm_router_request_seconds` histograms.
+- **Replica (`engine/api.py`):** Links incoming `traceparent` headers to `replica.generate` spans (`kv_backend`, `policy`, `prompt_tokens`, `output_tokens`, `queue_ms`, `ttft_ms`, `bypasses`, `outcome`) and exposes `GET /traces?trace_id=...&limit=...`.
+- **Alerting and recording rules (`monitoring/slo-alerts.yml`):** Adds Prometheus recording rules for error/rejection ratio and p95 TTFT (`llm:request_error_ratio:5m`, `llm:ttft_p95_seconds:5m`, `llm:router_ttft_p95_seconds:5m`) plus alerts for `NoHealthyReplicas`, `HighRejectionRate`, `HighTTFTLatency`, and `FrequentRouterFailovers`, linked from `monitoring/prometheus.yml`.
+
+`tests/test_tracing.py` verifies W3C parsing/fallback, bounded eviction, YAML rule parsing, parent-child `router.generate` → `replica.generate` trace correlation over loopback HTTP, prompt redaction, and router latency histograms.
+
+## External reference benchmarks
+
+`benchmarks/reference.py` compares our dense and paged `ContinuousBatch` decoders against the independent Hugging Face `transformers` `model.generate()` reference on matched model weights (`distilgpt2` revision `2290a62682d06624634c1f46a6ad5be0f47f38aa`), dtype (`torch.float32`), device, prompts, output lengths, and greedy decoding (`do_sample=False`), with warm-up, counter-balanced trial order, and MPS synchronization at timing boundaries. External engines not installed in this environment (`vllm`, `sglang`, `mlx_lm`, `llama_cpp`) are recorded as unavailable rather than estimated; `benchmarks/load.py --server-url` can measure any compatible external HTTP server when available.
+
+```sh
+HF_HUB_OFFLINE=1 python -m benchmarks.reference --device mps --trials 6 --output /tmp/reference-m4-mps.json
+python -m benchmarks.reference --summarize benchmarks/reference-m4-mps.json
+```
+
+From the [archived M4 MPS run](benchmarks/reference-m4-mps.json) (`transformers 5.27.0`, `torch 2.15.0`, 6 trials/mode after warm-up; `engine_dense` and `engine_paged` matched Hugging Face single-request greedy outputs on every workload and trial):
+
+| Workload | Mode | Trials | Total p50 / p95 ms | Req p50 / p95 ms | First p50 ms | Out tok/s |
+|:---|:---|---:|---:|---:|---:|---:|
+| `single_16x32` | `hf_generate` | 6 | 115.11 / 119.72 | 115.11 / 119.72 | n/a | 277.99 |
+| `single_16x32` | `engine_dense` | 6 | 161.76 / 216.08 | 161.75 / 216.07 | 6.99 | 197.88 |
+| `single_16x32` | `engine_paged` | 6 | 173.53 / 187.71 | 173.53 / 187.71 | 6.58 | 184.85 |
+| `single_192x32` | `hf_generate` | 6 | 129.92 / 153.85 | 129.92 / 153.85 | n/a | 246.34 |
+| `single_192x32` | `engine_dense` | 6 | 188.71 / 227.62 | 188.71 / 227.61 | 14.07 | 169.93 |
+| `single_192x32` | `engine_paged` | 6 | 206.90 / 255.47 | 206.89 / 255.47 | 13.66 | 154.85 |
+| `mixed_batch4` | `hf_generate` | 6 | 243.74 / 260.12 | 243.74 / 260.12 | n/a | 427.45 |
+| `mixed_batch4` | `engine_dense` | 6 | 248.52 / 391.73 | 235.61 / 391.73 | 28.08 | 418.71 |
+| `mixed_batch4` | `engine_paged` | 6 | 291.12 / 314.80 | 264.50 / 314.79 | 28.45 | 357.23 |
+
+Takeaway: at `batch=1`, synchronous `hf_generate` is ~1.4–1.6× faster because our engine synchronizes each token to support streaming, cancellation, and continuous refilling. On the mixed batch of 4 (`6:32`, `32:24`, `96:16`, `16:32`), `engine_dense` nearly matched `hf_generate` on median total throughput (`418.71` vs `427.45` out tok/s) with lower median per-request completion (`235.61` vs `243.74` ms) because shorter rows exit early; `engine_paged` trailed dense by ~15% on median throughput due to Python page-gather overhead. Limitations: EOS is disabled for fixed output lengths; HTTP/tokenization are excluded; `hf_generate` returns synchronously (no streaming/TTFT); and only 6 trials per mode were collected on a passively cooled M4.
+
+## Architecture, case study and reproducibility
+
+- [Engineering case study](docs/CASE_STUDY.md): Mermaid architecture and distributed-trace sequence diagrams, evidence-linked benchmark summary, generated SVG visualizations, trade-offs, and disclosed limitations.
+- [Reproducibility guide](docs/REPRODUCIBILITY.md): Pinned model revisions, backend verification matrix, test suites, exact benchmark reproduction commands, and timing boundaries.
+- Run `python -m benchmarks.plots` to regenerate [goodput-curve.svg](docs/goodput-curve.svg), [reference-comparison.svg](docs/reference-comparison.svg), and [routing-comparison.svg](docs/routing-comparison.svg) directly from archived raw JSON files.

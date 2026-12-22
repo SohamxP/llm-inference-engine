@@ -1,12 +1,14 @@
+import os
+
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
-def load_model(device=None):
-    device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
-    tokenizer = AutoTokenizer.from_pretrained("distilgpt2", padding_side="left")
+def load_model(device=None, *, revision=None):
+    device = device or os.getenv("ENGINE_DEVICE") or ("mps" if torch.backends.mps.is_available() else "cpu")
+    tokenizer = AutoTokenizer.from_pretrained("distilgpt2", padding_side="left", revision=revision)
     tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForCausalLM.from_pretrained("distilgpt2").to(device).eval()
+    model = AutoModelForCausalLM.from_pretrained("distilgpt2", revision=revision).to(device).eval()
     return model, tokenizer
 
 
@@ -21,7 +23,7 @@ def select_token(logits, temperatures, generator=None):
 
 def steps(model, ids, count, *, cached=True, mask=None, temperatures=None):
     """Yield next token IDs and the cache after processing the input prefix."""
-    if count < 1 or not ids.size(1) or ids.size(1) + count > model.config.n_positions:
+    if count < 1 or not ids.size(1) or ids.size(1) + count > model.config.max_position_embeddings:
         raise ValueError("Invalid generation length")
     cache = None
     for _ in range(count):

@@ -10,7 +10,9 @@ from engine.decode import steps
 
 
 @pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
-def test_concurrent_generation():
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+def test_concurrent_generation(monkeypatch, backend):
+    monkeypatch.setenv("KV_BACKEND", backend)
     import torch
 
     with TestClient(app) as client:
@@ -36,7 +38,11 @@ def test_concurrent_generation():
 
 
 @pytest.mark.skipif(not os.getenv("RUN_MODEL_TESTS"), reason="requires DistilGPT2 weights")
-def test_shared_prefix_across_requests(monkeypatch):
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+@pytest.mark.parametrize("budget", [0, 17])
+def test_shared_prefix_across_requests(monkeypatch, backend, budget):
+    monkeypatch.setenv("SCHED_TOKEN_BUDGET", str(budget))
+    monkeypatch.setenv("KV_BACKEND", backend)
     monkeypatch.setenv("PREFIX_CACHE_MIB", "64")
     import torch
 
@@ -109,3 +115,56 @@ def test_seeded_replay():
         assert other and reference == a == c
         assert b != reference
         assert sample(42, 0) == sample(None, 0)
+
+
+@pytest.mark.skipif(not os.getenv("RUN_SMOLLM_TESTS"), reason="requires pinned SmolLM2 weights")
+@pytest.mark.parametrize("backend", ["dense", "paged"])
+@pytest.mark.parametrize("budget", [0, 17])
+def test_smollm_serving(monkeypatch, backend, budget):
+    import asyncio
+    import torch
+    from engine.api import Generation
+
+    monkeypatch.setenv("ENGINE_MODEL", "smollm2-135m")
+    monkeypatch.setenv("KV_BACKEND", backend)
+    monkeypatch.setenv("SCHED_TOKEN_BUDGET", str(budget))
+    monkeypatch.delenv("SCHED_KV_TOKENS", raising=False)
+    prefix = " a" * 68
+    with TestClient(app) as client:
+        scheduler = app.state.scheduler
+        info = client.get("/engine").json()
+        assert (info["model"], info["context"], info["parameters"]) == ("SmolLM2-135M", 8192, 134515008)
+        assert scheduler.kv_limit == 2048
+        if scheduler.storage:
+            assert scheduler.storage.pool.stats()["reserved_bytes"] == 90 * 1024**2
+
+        def reference(prompt, limit):
+            ids = scheduler.tokenizer(prompt, return_tensors="pt").input_ids.to(scheduler.model.device)
+            result = scheduler.model.weights.generate(
+                ids, attention_mask=torch.ones_like(ids), do_sample=False, max_new_tokens=limit,
+                use_cache=False, pad_token_id=scheduler.tokenizer.eos_token_id)
+            return result[0, ids.size(1):].tolist()
+
+        response = client.post("/generate", json={"prompt": prefix, "max_new_tokens": 2})
+        response.raise_for_status()
+        assert [json.loads(line)["token_id"] for line in response.iter_lines()] == reference(prefix, 2)
+        # Queue a complete burst before the worker selects its first four rows.
+        requests = [(prefix + " red", 8), ("Hello", 1), ("Green", 4), ("Blue", 2), (prefix + " sky", 3)]
+        turns = []
+
+        async def burst():
+            jobs = [scheduler.submit(Generation(prompt=p, max_new_tokens=n)) for p, n in requests]
+            scheduler.trace = lambda active, *_: turns.append([jobs.index(job) for job in active])
+            for job in jobs:
+                while True:
+                    event = await asyncio.wait_for(job.events.get(), 10)
+                    assert "error" not in event
+                    if event["finish_reason"]:
+                        break
+            return [job.generated for job in jobs]
+
+        outputs = client.portal.call(burst)
+        assert turns[0] == [0, 1, 2, 3]
+        assert any(0 in rows and 4 in rows and 1 not in rows for rows in turns)
+        assert outputs == [reference(p, n) for p, n in requests]
+        assert client.get("/cache").json()["reused_tokens"] >= 64

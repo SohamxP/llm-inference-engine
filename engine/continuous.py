@@ -1,14 +1,16 @@
 import torch
 
 from engine.decode import select_token
+from engine.paged import PagedBatchStorage
 
 
 class ContinuousBatch:
     """Keep the last prediction outside the cache until the next decode step."""
 
-    def __init__(self, model, prefixes=None):
+    def __init__(self, model, prefixes=None, *, paged_rows=0, storage=None):
         self.prefixes = prefixes
         self.model = model
+        self.storage = PagedBatchStorage(model, paged_rows) if paged_rows else storage
         self.cache = None
         self.lengths = []
 
@@ -18,10 +20,12 @@ class ContinuousBatch:
         device = self.model.device
         lengths = [self.lengths[i] + 1 for i in keep]
         lengths.extend(map(len, prompts))
-        if not lengths or max(lengths) > self.model.config.n_positions:
+        if not lengths or max(lengths) > self.model.config.max_position_embeddings:
             raise ValueError("Invalid active context")
         logits = []
         caches = []
+        if self.storage:
+            self.storage.retain(keep)
         if keep:
             ids = self.tokens
             if keep != list(range(len(self.lengths))):
@@ -29,22 +33,31 @@ class ContinuousBatch:
                 ids = ids.index_select(0, indices)
                 # Remove common left padding when the longest row leaves.
                 width = max(lengths[:len(keep)]) - 1
-                select_rows(self.cache, keep, indices, width)
-            output = self._forward(ids, lengths[:len(keep)], self.cache)
+                if not self.storage:
+                    select_rows(self.cache, keep, indices, width)
+            past = self.storage.materialize([self.lengths[i] for i in keep]) if self.storage else self.cache
+            output = self._forward(ids, lengths[:len(keep)], past)
             logits.append(output.logits[:, -1])
-            caches.append(output.cache)
+            if self.storage:
+                self.storage.save(output.cache, lengths[:len(keep)], arrivals=False)
+            else:
+                caches.append(output.cache)
         if prompts:
             width, cache = max(map(len, prompts)), None
             if self.prefixes is not None:
                 width, cache = self.prefixes.prepare(prompts)
             ids = torch.tensor([[0] * (width - len(p)) + p[-width:] for p in prompts], device=device)
             output = self._forward(ids, lengths[len(keep):], cache)
+            logits.append(output.logits[:, -1])
+            if self.storage:
+                self.storage.save(output.cache, lengths[len(keep):], arrivals=True)
+            else:
+                caches.append(output.cache)
             if self.prefixes is not None:
                 self.prefixes.remember(prompts, output.cache)
-            logits.append(output.logits[:, -1])
-            caches.append(output.cache)
 
-        self.cache = caches[0]
+        if caches:
+            self.cache = caches[0]
         if len(caches) == 2:
             merge(*caches, max(lengths))
         self.lengths = lengths

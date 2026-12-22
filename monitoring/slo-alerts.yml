@@ -1,0 +1,43 @@
+groups:
+  - name: llm_inference_slo
+    interval: 15s
+    rules:
+      - record: llm:request_error_ratio:5m
+        expr: |
+          (
+            sum(rate(llm_requests_total{outcome=~"error|rejected"}[5m]))
+            /
+            clamp_min(sum(rate(llm_requests_total[5m])), 1e-9)
+          )
+      - record: llm:ttft_p95_seconds:5m
+        expr: histogram_quantile(0.95, sum(rate(llm_first_token_seconds_bucket[5m])) by (le))
+      - record: llm:router_ttft_p95_seconds:5m
+        expr: histogram_quantile(0.95, sum(rate(llm_router_ttft_seconds_bucket[5m])) by (le))
+      - alert: NoHealthyReplicas
+        expr: llm_router_healthy_replicas < 1
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: No healthy inference replicas available behind the router.
+      - alert: HighRejectionRate
+        expr: llm:request_error_ratio:5m > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Scheduler error or rejection ratio exceeded 5% over 5 minutes.
+      - alert: HighTTFTLatency
+        expr: llm:ttft_p95_seconds:5m > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Scheduler p95 TTFT exceeded 500 ms over 5 minutes.
+      - alert: FrequentRouterFailovers
+        expr: rate(llm_router_failovers_total[5m]) > 0.2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Router pre-first-token failover rate exceeded 0.2 req/s.
