@@ -85,7 +85,7 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 - [x] 1. Product design and frontend foundation. On `feat/engineering-showcase`, retained Vue 3, Frappe UI, Inter, the Frappe Tailwind preset and Vue Router. Hash routes work with the existing static mount. Documentation and the request lifecycle overview are readable when the inference API is disconnected, with external references linked separately.
 - [x] 2. Interactive playground. Verified the streaming lifecycle, stopping, client metric boundaries and tab-local history against the generation API.
-- [ ] 3. Scheduler visualizer. Distinguish public telemetry from implementation-grounded workload simulations.
+- [x] 3. Scheduler visualizer. Replay archived admission turns and allocator snapshots, explore simulated routing failures, and refresh public aggregate telemetry.
 - [ ] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
 - [ ] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
 - [ ] 6. Release audit. Check accessibility, interaction states, regressions, evidence, deployment compatibility and screenshots.
@@ -94,4 +94,6 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 **Milestone 2 evidence (2026-12-22).** Production build and five frontend tests passed, including interrupted and invalid streams. Headless Chrome against a local public-mode DistilGPT2 CPU server received four output tokens, populated all five browser measurements, restored a run, stopped a longer stream with partial output intact, and verified that reload cleared history. Python reported a semaphore cleanup warning at shutdown. The public stream supplies cumulative text and one ID per token. Input counts and server timings are unavailable. Connection probes time out after 15 seconds and generation after 90 seconds.
 
-**Next task.** After milestone 2 commit confirmation, implement the scheduler visualizer with labeled scenarios grounded in the scheduling code and public aggregate telemetry.
+**Milestone 3 evidence.** The scheduler view loads both archived MPS artifacts on demand. The admission replay covers four policies, four trials and all 44 request records in each trial. It labels turn work and final outcomes separately. The allocator shows physical occupancy before and after divergent writes. Router incidents are local illustrations. The refresh control reuses the existing public engine, health and cache reads. Production build and five frontend tests passed. A Chrome check exercised turn stepping, policy/trial/request selection, a cancelled request, allocator modes, routing and a fixture-backed snapshot at desktop/tablet/mobile widths. No production resources were used.
+
+**Next task.** After milestone 3 commit confirmation, build Performance Lab selectors and charts from the committed raw benchmark artifacts, including negative results and timing boundaries.

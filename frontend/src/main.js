@@ -4,7 +4,7 @@ import 'frappe-ui/style.css'
 import './style.css'
 import App from './App.vue'
 
-const pages = ['playground', 'performance', 'architecture', 'documentation', 'history', 'metrics']
+const pages = ['playground', 'performance', 'scheduler', 'architecture', 'documentation', 'history', 'metrics']
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, onMounted, onUnmounted } from 'vue'
 import { Button, Dropdown, Tooltip, Badge, useColorScheme } from 'frappe-ui'
 import { useRoute, useRouter } from 'vue-router'
 import Guide from './Guide.vue'
@@ -37,6 +37,7 @@ import {
 import Benchmarks from './Benchmarks.vue'
 import { complete, useEngine } from './engine'
 
+const Scheduler = defineAsyncComponent(() => import('./Scheduler.vue'))
 const router = useRouter()
 const route = useRoute()
 const page = computed(() => route.name)
@@ -45,6 +46,7 @@ const { resolvedColorScheme, toggleColorScheme } = useColorScheme()
 const sections = [
   ['playground', 'Playground', SquareTerminal],
   ['performance', 'Performance Lab', ChartNoAxesColumn],
+  ['scheduler', 'Scheduler', Activity],
   ['architecture', 'Architecture', Layers],
   ['documentation', 'Documentation', BookOpen],
 ]
@@ -53,6 +55,7 @@ const descriptions = {
   history: 'Reopen one of the last 50 completed runs in this tab. Reloading clears the history.',
   metrics: 'Server-reported request counts and prefix cache usage at the last refresh.',
   performance: 'Compare recorded Apple M4 workloads and inspect their timing boundaries.',
+  scheduler: 'Replay a worker turn, inspect its KV reservation, and follow one request through the batch.',
   architecture: 'Follow a generation request from admission to its final token.',
   documentation: 'Find the serving contract, implementation notes, and benchmark protocols.',
 }
@@ -450,6 +453,7 @@ const metrics = computed(() => {
       </div>
       <p v-else class="empty">{{ online === false ? 'Reconnect to load engine metrics.' : 'Loading engine metrics…' }}</p>
     </section>
+    <Scheduler v-else-if="page === 'scheduler'" :server="server" :online="online" @refresh="refresh" />
     <Guide v-else-if="page === 'architecture' || page === 'documentation'" :page="page" />
     <Benchmarks
       v-else

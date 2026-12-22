@@ -18,3 +18,7 @@ frontend/src/*
 !frontend/src/*.js
 !frontend/src/*.vue
 !frontend/src/*.css
+!benchmarks/
+benchmarks/*
+!benchmarks/admission-m4-mps.json
+!benchmarks/paged-sharing-m4-mps.json
