@@ -84,7 +84,7 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 ## Frontend engineering showcase
 
 - [x] 1. Product design and frontend foundation. On `feat/engineering-showcase`, retained Vue 3, Frappe UI, Inter, the Frappe Tailwind preset and Vue Router. Hash routes work with the existing static mount. Documentation and the request lifecycle overview are readable when the inference API is disconnected, with external references linked separately.
-- [ ] 2. Interactive playground. Verify the streaming lifecycle, stopping, metric boundaries and session history against the generation API.
+- [x] 2. Interactive playground. Verified the streaming lifecycle, stopping, client metric boundaries and tab-local history against the generation API.
 - [ ] 3. Scheduler visualizer. Distinguish public telemetry from implementation-grounded workload simulations.
 - [ ] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
 - [ ] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
@@ -92,4 +92,6 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 **Milestone 1 evidence (2026-12-22).** Production Vite build passed. All three frontend stream tests passed. Headless Chrome navigated all six views at 320, 768 and 1280 px without document overflow, verified the disconnected Generate control and confirmed the dark theme survived reload. The browser check used the built assets and an unavailable API. Live inference validation belongs to milestone 2.
 
-**Next task.** After milestone 1 commit confirmation, exercise the actual streaming API and implement the playground lifecycle and client-observed metrics.
+**Milestone 2 evidence (2026-12-22).** Production build and five frontend tests passed, including interrupted and invalid streams. Headless Chrome against a local public-mode DistilGPT2 CPU server received four output tokens, populated all five browser measurements, restored a run, stopped a longer stream with partial output intact, and verified that reload cleared history. Python reported a semaphore cleanup warning at shutdown. The public stream supplies cumulative text and one ID per token. Input counts and server timings are unavailable. Connection probes time out after 15 seconds and generation after 90 seconds.
+
+**Next task.** After milestone 2 commit confirmation, implement the scheduler visualizer with labeled scenarios grounded in the scheduling code and public aggregate telemetry.

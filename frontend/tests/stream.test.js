@@ -25,7 +25,7 @@ test('distinguishes capacity errors from invalid input', async (t) => {
 
 test('counts complete events across chunk boundaries and keeps first-token time', async (t) => {
   const bytes = new TextEncoder().encode(
-    '{"text":"a","finish_reason":null}\n{"text":"a🌍","finish_reason":"length"}\n',
+    '{"token_id":1,"text":"a","finish_reason":null}\n{"token_id":2,"text":"a🌍","finish_reason":"length"}\n',
   )
   const stream = new ReadableStream({
     start(controller) {
@@ -43,4 +43,18 @@ test('counts complete events across chunk boundaries and keeps first-token time'
   assert.equal(events[1].count, 2)
   assert.equal(events[0].first, events[1].first)
   assert.ok(events[1].elapsed >= events[0].first)
+})
+
+test('keeps partial output and rejects a truncated stream', async (t) => {
+  const partial = '{"token_id":1,"text":"a","finish_reason":null}\n'
+  t.mock.method(globalThis, 'fetch', async () => new Response(partial))
+  const events = []
+  await assert.rejects(complete({}, undefined, e => events.push(e)), /ended before completion/)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].text, 'a')
+})
+
+test('rejects a non-token record before updating metrics', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}\n'))
+  await assert.rejects(complete({}, undefined, () => assert.fail()), /invalid token event/)
 })

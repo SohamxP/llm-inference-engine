@@ -51,7 +51,10 @@ kbd { font-size: 11px; }
 .completion { max-height: 380px; overflow: auto; }
 .cursor { display: inline-block; height: 1em; width: 2px; background: var(--blue); }
 .stats, .gridmetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.stats { margin: 0 -20px; background: var(--surface-gray-1); border-top: 1px solid var(--line); padding: 14px 0; }
+.measurement-note { margin-bottom: 12px; font-size: 13px; color: var(--dim); }
+.measurement-note summary { cursor: pointer; }
+.measurement-note small { margin-top: 6px; }
+.stats { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); margin: 0 -20px; background: var(--surface-gray-1); border-top: 1px solid var(--line); padding: 14px 0; }
 .stats > div { padding-inline: 12px; }
 .stats > div + div { border-left: 1px solid var(--line); }
 .stats small { gap: 4px; }

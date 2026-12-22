@@ -51,7 +51,7 @@ const sections = [
 const descriptions = {
   playground: 'A PyTorch engine schedules requests, reuses cached attention, and streams each new token. Send a prompt to measure the wait for its first token.',
   history: 'Reopen one of the last 50 completed runs in this tab. Reloading clears the history.',
-  metrics: 'Inspect request counts and prefix cache usage from the engine.',
+  metrics: 'Server-reported request counts and prefix cache usage at the last refresh.',
   performance: 'Compare recorded Apple M4 workloads and inspect their timing boundaries.',
   architecture: 'Follow a generation request from admission to its final token.',
   documentation: 'Find the serving contract, implementation notes, and benchmark protocols.',
@@ -91,10 +91,12 @@ const busy = ref(false),
   error = ref(''),
   copied = ref(false)
 const runs = ref([])
+const status = ref('Ready')
 watch(
   prompt,
   () => {
     result.value = null
+    status.value = 'Ready'
     error.value = ''
     copied.value = false
   },
@@ -133,6 +135,7 @@ async function run() {
   }
   controller = new AbortController()
   busy.value = true
+  status.value = 'Waiting for first token'
   const timer = setTimeout(() => (slow.value = true), 3000)
   copied.value = false
   result.value = null
@@ -140,14 +143,19 @@ async function run() {
   try {
     await complete(options, controller.signal, (value) => {
       result.value = value
+      status.value = 'Streaming'
     })
+    status.value = result.value.reason === 'length' ? 'Token limit reached' : 'End of sequence'
     runs.value.unshift({ options, output: result.value, time: new Date().toLocaleTimeString() })
     runs.value.length = Math.min(runs.value.length, 50)
   } catch (e) {
     if (controller.signal.aborted) {
-      if (result.value) result.value.reason = 'stopped'
-      else error.value = 'Generation stopped.'
-    } else error.value = e.message
+      status.value = 'Stopped'
+    } else {
+      status.value = e.name === 'TimeoutError' ? 'Timed out' : result.value ? 'Interrupted' : 'Request failed'
+      error.value = e.name === 'TimeoutError' ? 'The 90-second request limit expired. Try a shorter generation.'
+        : e instanceof TypeError ? 'Lost contact with the engine. Check the connection and retry.' : e.message
+    }
   } finally {
     clearTimeout(timer)
     slow.value = false
@@ -160,6 +168,7 @@ function restore(item) {
   prompt.value = text
   settings.value = { ...params, seed: params.seed ?? '' }
   result.value = item.output
+  status.value = item.output.reason === 'length' ? 'Token limit reached' : 'End of sequence'
   error.value = ''
   router.push({ name: 'playground' })
 }
@@ -186,10 +195,11 @@ onUnmounted(() => {
 const stats = computed(() => {
   const r = result.value
   return [
-    [Hash, 'Tokens', r?.count],
-    [Timer, 'First token', r && Math.round(r.first) + ' ms'],
-    [Zap, 'Throughput', r && ((1000 * r.count) / r.elapsed).toFixed(1) + ' tok/s'],
-    [Clock3, 'Total time', r && (r.elapsed / 1000).toFixed(2) + ' s'],
+    [Hash, 'Output tokens', r?.count],
+    [Timer, 'TTFT', r && Math.round(r.first) + ' ms'],
+    [Clock3, 'TPOT', r?.count > 1 ? ((r.elapsed - r.first) / (r.count - 1)).toFixed(1) + ' ms' : null],
+    [Clock3, 'End to end', r?.reason ? Math.round(r.elapsed) + ' ms' : null],
+    [Zap, 'Output rate', r?.reason && r.elapsed > 0 ? (1000 * r.count / r.elapsed).toFixed(1) + ' tok/s' : null],
   ]
 })
 const metrics = computed(() => {
@@ -286,17 +296,7 @@ const metrics = computed(() => {
       <section class="panel output">
         <div class="row">
           <h2><AudioLines />Output</h2>
-          <Badge v-if="busy" theme="blue" label="Generating" />
-          <Badge
-            v-else-if="result?.reason"
-            :label="
-              result.reason === 'length'
-                ? 'Token limit'
-                : result.reason === 'eos'
-                  ? 'End of sequence'
-                  : 'Stopped'
-            "
-          />
+          <span role="status"><Badge :theme="busy ? 'blue' : 'gray'" :label="status" /></span>
           <Button
             variant="ghost"
             aria-label="Copy output"
@@ -318,10 +318,15 @@ const metrics = computed(() => {
                 ? slow
                   ? 'Still waiting. The server may be starting or busy…'
                   : 'Waiting for first token…'
+                : status === 'Stopped' ? 'Generation stopped before the first token.'
                 : online === false ? 'Reconnect to the engine to generate text.' : 'Generate a completion to see the streamed output.'
             }}
           </div>
         </div>
+        <details class="measurement-note">
+          <summary>Browser measurements</summary>
+          <small>TTFT runs from sending the request to receiving its first token. TPOT averages the gaps between received tokens. Network buffering can group tokens together. End-to-end latency ends at the final token, and output rate divides the output count by that duration. The API omits input token counts and server timings.</small>
+        </details>
         <div class="stats">
           <div v-for="[icon, label, value] in stats" :key="label">
             <small><component :is="icon" />{{ label }}</small
