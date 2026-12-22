@@ -87,7 +87,7 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 - [x] 2. Interactive playground. Verified the streaming lifecycle, stopping, client metric boundaries and tab-local history against the generation API.
 - [x] 3. Scheduler visualizer. Replay archived admission turns and allocator snapshots, explore simulated routing failures, and refresh public aggregate telemetry.
 - [x] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
-- [ ] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
+- [x] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
 - [ ] 6. Release audit. Check accessibility, interaction states, regressions, evidence, deployment compatibility and screenshots.
 
 **Milestone 1 evidence (2026-12-22).** Production Vite build passed. All three frontend stream tests passed. Headless Chrome navigated all six views at 320, 768 and 1280 px without document overflow, verified the disconnected Generate control and confirmed the dark theme survived reload. The browser check used the built assets and an unavailable API. Live inference validation belongs to milestone 2.
@@ -98,4 +98,6 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 **Milestone 4 evidence.** Nine on-demand JSON assets match their committed archives byte for byte. The lab shows cache trials, policy completion counts and latency, dense/paged churn on CPU and MPS, GQA, reference generation, load/sustained distributions and routing. Prefix TTFT and historical batch throughput have README summaries only. Production build and all 14 frontend tests passed, including checks against archived reference medians and sweep goodput. Chrome exercised selectors and checked layouts at 320, 768 and 1280 px. No inference benchmarks were rerun.
 
-**Next task.** After milestone 4 commit confirmation, build the Architecture Explorer and connect serving trade-offs to source, benchmarks, case study and reproduction steps.
+**Milestone 5 evidence.** Architecture Explorer connects the direct and routed request paths to implementation files, archived comparisons and monitoring rules. The case study clarifies what client timing can establish about queueing. The production build and 14 frontend tests passed. Chrome exercised all six stage controls by keyboard at 320, 768 and 1280 px, switched topologies and followed the Performance Lab link. All 19 pinned source, documentation and evidence paths resolve in the local release commit.
+
+**Next task.** After milestone 5 commit confirmation, complete the frontend release audit, capture screenshots, update the README and document release verification and remaining limits.

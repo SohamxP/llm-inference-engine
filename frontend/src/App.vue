@@ -37,6 +37,7 @@ import {
 import Benchmarks from './Benchmarks.vue'
 import { complete, useEngine } from './engine'
 
+const Architecture = defineAsyncComponent(() => import('./Architecture.vue'))
 const Scheduler = defineAsyncComponent(() => import('./Scheduler.vue'))
 const router = useRouter()
 const route = useRoute()
@@ -454,7 +455,8 @@ const metrics = computed(() => {
       <p v-else class="empty">{{ online === false ? 'Reconnect to load engine metrics.' : 'Loading engine metrics…' }}</p>
     </section>
     <Scheduler v-else-if="page === 'scheduler'" :server="server" :online="online" @refresh="refresh" />
-    <Guide v-else-if="page === 'architecture' || page === 'documentation'" :page="page" />
+    <Architecture v-else-if="page === 'architecture'" />
+    <Guide v-else-if="page === 'documentation'" />
     <Benchmarks
       v-else
       :online="online"
