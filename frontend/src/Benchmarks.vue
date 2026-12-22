@@ -201,21 +201,6 @@ async function burst() {
   </div>
 </template>
 <style scoped>
-.bench .row button {
-  background: var(--blue);
-  color: white;
-  min-height: 34px;
-}
-.bench .row button:hover {
-  background: #164ee2;
-}
-.bench .row button:disabled {
-  opacity: 0.55;
-}
-.bench small {
-  color: #586881;
-}
-
 .bench {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -226,7 +211,7 @@ async function burst() {
 .choices,
 .summary {
   display: flex;
-  background: #f2f5fa;
+  background: var(--surface-gray-2);
   border-radius: 10px;
   padding: 4px;
   margin: 21px 0 24px;
@@ -234,14 +219,14 @@ async function burst() {
 .choices button {
   flex: 1;
   font-size: 13px;
-  color: #546078;
+  color: var(--dim);
   font-weight: 540;
   border-radius: 7px;
   padding: 8px 0;
 }
 .choices button[aria-pressed='true'] {
-  color: #2154e4;
-  background: white;
+  color: var(--ink-gray-9);
+  background: var(--surface-base);
   box-shadow: 0 1px 4px #26355121;
 }
 h3 {
@@ -270,7 +255,7 @@ h3 {
 }
 .legend span:before,
 .barline > div > div {
-  background: #aabcdc;
+  background: var(--ink-gray-4);
 }
 .legend span + span:before,
 .barline + .barline > div > div {
@@ -285,7 +270,7 @@ h3 {
 }
 .barline > div {
   flex: 1;
-  background: #f3f6fb;
+  background: var(--surface-gray-2);
 }
 .barline > div,
 .barline > div > div {
@@ -297,7 +282,7 @@ h3 {
   width: 88px;
 }
 .summary {
-  background: #f4f7ff;
+  background: var(--surface-gray-1);
   justify-content: space-around;
   padding: 16px 2px;
 }
@@ -325,7 +310,7 @@ h3 {
   text-align: right;
 }
 .success {
-  color: #008759;
+  color: var(--ink-green-3);
 }
 .note {
   margin-top: 18px;

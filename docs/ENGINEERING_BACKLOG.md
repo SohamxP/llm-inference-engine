@@ -79,4 +79,17 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 **Decision (2026-12-21):** Hardware-dependent CUDA/Triton profiling and kernel work are deferred until NVIDIA hardware is available. The uncommitted CUDA prep edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py` are preserved as-is.
 
-**Next task:** All prioritized non-CUDA milestones (Priorities 1–6) are complete and verified. When NVIDIA hardware is available, resume Milestone 5 CUDA/Triton profiling and correctness validation using the preserved edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py`.
+**Backend follow-up:** All prioritized non-CUDA milestones (Priorities 1–6) are complete and verified. When NVIDIA hardware is available, resume Milestone 5 CUDA/Triton profiling and correctness validation using the preserved edits in `benchmarks/paged_profile.py` and `tests/test_smollm.py`.
+
+## Frontend engineering showcase
+
+- [x] 1. Product design and frontend foundation. On `feat/engineering-showcase`, retained Vue 3, Frappe UI, Inter, the Frappe Tailwind preset and Vue Router. Hash routes work with the existing static mount. Documentation and the request lifecycle overview are readable when the inference API is disconnected, with external references linked separately.
+- [ ] 2. Interactive playground. Verify the streaming lifecycle, stopping, metric boundaries and session history against the generation API.
+- [ ] 3. Scheduler visualizer. Distinguish public telemetry from implementation-grounded workload simulations.
+- [ ] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
+- [ ] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
+- [ ] 6. Release audit. Check accessibility, interaction states, regressions, evidence, deployment compatibility and screenshots.
+
+**Milestone 1 evidence (2026-12-22).** Production Vite build passed. All three frontend stream tests passed. Headless Chrome navigated all six views at 320, 768 and 1280 px without document overflow, verified the disconnected Generate control and confirmed the dark theme survived reload. The browser check used the built assets and an unavailable API. Live inference validation belongs to milestone 2.
+
+**Next task.** After milestone 1 commit confirmation, exercise the actual streaming API and implement the playground lifecycle and client-observed metrics.

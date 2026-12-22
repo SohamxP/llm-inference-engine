@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
-import { Button, Dropdown, Tooltip, Badge } from 'frappe-ui'
+import { Button, Dropdown, Tooltip, Badge, useColorScheme } from 'frappe-ui'
+import { useRoute, useRouter } from 'vue-router'
+import Guide from './Guide.vue'
 import {
   ChartNoAxesColumn,
   SquareTerminal,
@@ -27,20 +29,36 @@ import {
   TextCursorInput,
   AudioLines,
   Braces,
-  Sparkles,
+  Layers,
+  Moon,
+  Sun,
   ArrowRight,
 } from '@lucide/vue'
 import Benchmarks from './Benchmarks.vue'
 import { complete, useEngine } from './engine'
 
-const page = ref(0)
+const router = useRouter()
+const route = useRoute()
+const page = computed(() => route.name)
 const { server, online, refresh } = useEngine(page)
-const tabs = [
-  ['Playground', SquareTerminal],
-  ['History', History],
-  ['Metrics', Activity],
-  ['Benchmarks', ChartNoAxesColumn],
+const { resolvedColorScheme, toggleColorScheme } = useColorScheme()
+const sections = [
+  ['playground', 'Playground', SquareTerminal],
+  ['performance', 'Performance Lab', ChartNoAxesColumn],
+  ['architecture', 'Architecture', Layers],
+  ['documentation', 'Documentation', BookOpen],
 ]
+const descriptions = {
+  playground: 'A PyTorch engine schedules requests, reuses cached attention, and streams each new token. Send a prompt to measure the wait for its first token.',
+  history: 'Reopen one of the last 50 completed runs in this tab. Reloading clears the history.',
+  metrics: 'Inspect request counts and prefix cache usage from the engine.',
+  performance: 'Compare recorded Apple M4 workloads and inspect their timing boundaries.',
+  architecture: 'Follow a generation request from admission to its final token.',
+  documentation: 'Find the serving contract, implementation notes, and benchmark protocols.',
+}
+const title = computed(() => sections.find(([key]) => key === page.value)?.[1]
+  ?? (page.value === 'history' ? 'Run history' : 'Engine metrics'))
+watch(title, value => { document.title = value + ' · Inference Lab' }, { immediate: true })
 const examples = [
   ['Artificial intelligence', 'The future of artificial intelligence is'],
   ['Space exploration', 'The first human colony on Mars was'],
@@ -143,7 +161,7 @@ function restore(item) {
   settings.value = { ...params, seed: params.seed ?? '' }
   result.value = item.output
   error.value = ''
-  page.value = 0
+  router.push({ name: 'playground' })
 }
 async function copy() {
   try {
@@ -155,7 +173,7 @@ async function copy() {
   }
 }
 function shortcut(e) {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !page.value) {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && page.value === 'playground') {
     e.preventDefault()
     run()
   }
@@ -193,72 +211,35 @@ const metrics = computed(() => {
 </script>
 
 <template>
+  <a class="skip" href="#main-content" @click.prevent="$refs.main.focus()">Skip to content</a>
   <header>
     <div class="wrap bar">
-      <div class="brand"><img src="/mark.svg" alt="" width="33" height="33" />Inference Lab</div>
-      <nav>
-        <button
-          v-for="([title, icon], i) in tabs"
-          :key="title"
-          :class="{ selected: page === i }"
-          @click="page = i"
-        >
-          <component :is="icon" />{{ title }}
-        </button>
-      </nav>
+      <RouterLink class="brand" :to="{ name: 'playground' }"><img src="/mark.svg" alt="" width="28" height="28">Inference Lab</RouterLink>
+      <div class="connection" role="status"><i :class="{ up: online }" />{{ online === null ? 'Connecting' : online ? 'Engine online' : 'Offline' }}</div>
       <Button v-if="online === false" variant="outline" @click="refresh">Reconnect</Button>
-      <div class="connection">
-        <i :class="{ up: online }" />{{
-          online === null ? 'Connecting' : online ? 'Engine online' : 'Offline'
-        }}
-      </div>
-      <a class="docs" href="/docs" target="_blank" rel="noopener"
-        ><BookOpen />API docs<ArrowUpRight
-      /></a>
+      <Button variant="ghost" :aria-label="resolvedColorScheme === 'dark' ? 'Use light theme' : 'Use dark theme'" @click="toggleColorScheme">
+        <template #icon><Sun v-if="resolvedColorScheme === 'dark'" /><Moon v-else /></template>
+      </Button>
     </div>
+    <nav class="wrap primary" aria-label="Main navigation">
+      <RouterLink v-for="[key, label, icon] in sections" :key="key" :to="{ name: key }"
+        :class="{ selected: key === page || (key === 'playground' && ['history', 'metrics'].includes(page)) }">
+        <component :is="icon" />{{ label }}
+      </RouterLink>
+    </nav>
   </header>
-  <main class="wrap">
-    <div class="intro">
-      <svg class="wave" viewBox="0 0 700 140" preserveAspectRatio="none" aria-hidden="true">
-        <path
-          v-for="n in 35"
-          :key="n"
-          :d="
-            'M0 85 C135 ' +
-            (135 - n * 3) +
-            ' 160 ' +
-            (n * 4 - 44) +
-            ' 298 ' +
-            (56 + n * 1.8) +
-            ' S470 ' +
-            (n * 4 - 52) +
-            ' 565 ' +
-            (36 + n * 2) +
-            ' S680 105 740 28'
-          "
-        />
-      </svg>
-      <h1>{{ tabs[page][0] }}</h1>
-      <p>
-        {{
-          [
-            'Experiment with prompts and generation parameters.',
-            'Your last 50 completed runs in this tab. Reloading clears history.',
-            server?.public_demo
-              ? 'Engine statistics at last refresh.'
-              : 'Live engine statistics, refreshed while this tab is visible.',
-            server?.public_demo
-              ? 'Compare recorded results from an Apple M4.'
-              : 'Compare recorded results or run a live test.',
-          ][page]
-        }}
-      </p>
-    </div>
-    <p v-if="server?.public_demo && page === 0" class="demo-note">
+  <main ref="main" id="main-content" tabindex="-1" class="wrap">
+    <div class="intro"><h1>{{ title }}</h1><p>{{ descriptions[page] }}</p></div>
+    <nav v-if="['playground', 'history', 'metrics'].includes(page)" class="secondary" aria-label="Playground views">
+      <RouterLink :to="{ name: 'playground' }">Generate</RouterLink>
+      <RouterLink :to="{ name: 'history' }">Run history</RouterLink>
+      <RouterLink :to="{ name: 'metrics' }">Engine metrics</RouterLink>
+    </nav>
+    <p v-if="server?.public_demo && page === 'playground'" class="demo-note">
       Public demo · Shared quota of 24 requests per minute. Avoid sensitive prompts. The first
       request may take a few seconds.
     </p>
-    <div v-if="page === 0" class="workspace">
+    <div v-if="page === 'playground'" class="workspace">
       <section class="panel prompt">
         <div class="row">
           <h2><TextCursorInput />Prompt</h2>
@@ -331,13 +312,13 @@ const metrics = computed(() => {
             {{ result.text }}<span v-if="busy" class="cursor" />
           </div>
           <div v-else-if="!error" class="empty">
-            <div class="stars"><Sparkles /></div>
+            <SquareTerminal aria-hidden="true" />
             {{
               busy
                 ? slow
                   ? 'Still waiting. The server may be starting or busy…'
                   : 'Waiting for first token…'
-                : 'Generated text will appear here'
+                : online === false ? 'Reconnect to the engine to generate text.' : 'Generate a completion to see the streamed output.'
             }}
           </div>
         </div>
@@ -358,8 +339,8 @@ const metrics = computed(() => {
         <div class="model">
           <div class="cube"><Box /></div>
           <div>
-            <b>{{ server?.model || 'DistilGPT2' }}</b><small>{{
-              server ? Math.round(server.parameters / 1e6) + 'M parameters' : 'Local model'
+            <b>{{ server?.model || 'Model unavailable' }}</b><small>{{
+              server ? Math.round(server.parameters / 1e6) + 'M parameters' : 'Awaiting engine information'
             }}</small>
           </div>
           <span v-if="server" class="device"><Cpu />{{ server.device }}</span>
@@ -428,7 +409,7 @@ const metrics = computed(() => {
         </fieldset>
       </aside>
     </div>
-    <section v-else-if="page === 1" class="panel overview">
+    <section v-else-if="page === 'history'" class="panel overview">
       <div class="row">
         <h2><History />Run history</h2>
         <Button variant="outline" :disabled="!runs.length" @click="runs = []">Clear history</Button>
@@ -449,7 +430,7 @@ const metrics = computed(() => {
         <ArrowRight />
       </button>
     </section>
-    <section v-else-if="page === 2" class="panel overview">
+    <section v-else-if="page === 'metrics'" class="panel overview">
       <div class="row">
         <h2><Activity />Engine metrics</h2>
         <Button v-if="server?.public_demo" variant="outline" @click="refresh">Refresh</Button>
@@ -462,8 +443,9 @@ const metrics = computed(() => {
           <small>{{ name }}</small><b>{{ val }}</b>
         </div>
       </div>
-      <p v-else class="empty">Waiting for the engine…</p>
+      <p v-else class="empty">{{ online === false ? 'Reconnect to load engine metrics.' : 'Loading engine metrics…' }}</p>
     </section>
+    <Guide v-else-if="page === 'architecture' || page === 'documentation'" :page="page" />
     <Benchmarks
       v-else
       :online="online"

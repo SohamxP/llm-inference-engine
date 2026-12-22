@@ -29,7 +29,7 @@ export function useEngine(page) {
     clearInterval(timer)
     if (document.hidden) return
     refresh()
-    if (page.value === 2 && !server.value?.public_demo) timer = setInterval(refresh, 4000)
+    if (page.value === 'metrics' && !server.value?.public_demo) timer = setInterval(refresh, 4000)
   }
   watch(page, poll)
   onMounted(() => {
