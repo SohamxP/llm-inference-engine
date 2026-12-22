@@ -1,7 +1,7 @@
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 
 async function get(path) {
-  const response = await fetch(path)
+  const response = await fetch(path, { signal: AbortSignal.timeout(15000) })
   if (!response.ok) throw Error('Engine unavailable')
   return response.json()
 }
@@ -20,6 +20,7 @@ export function useEngine(page) {
       server.value = { ...info, ...health, cache }
       online.value = true
     } catch {
+      server.value = null
       online.value = false
     } finally {
       pending = false
@@ -29,7 +30,7 @@ export function useEngine(page) {
     clearInterval(timer)
     if (document.hidden) return
     refresh()
-    if (page.value === 2 && !server.value?.public_demo) timer = setInterval(refresh, 4000)
+    if (page.value === 'metrics' && !server.value?.public_demo) timer = setInterval(refresh, 4000)
   }
   watch(page, poll)
   onMounted(() => {
@@ -47,11 +48,13 @@ export function useEngine(page) {
 
 export async function complete(options, signal, update) {
   const start = performance.now()
+  const deadline = AbortSignal.timeout(90000)
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
   const response = await fetch('/generate?stream_text=true', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
-    signal,
+    signal: requestSignal,
   })
   if (!response.ok) {
     if (response.status === 429) {
@@ -66,6 +69,7 @@ export async function complete(options, signal, update) {
         : 'Request failed (' + response.status + '). Check the input and retry.',
     )
   }
+  if (!response.body) throw Error('The engine returned an empty response.')
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = '',
     count = 0,
@@ -76,11 +80,15 @@ export async function complete(options, signal, update) {
       if (done) throw Error('The stream ended before completion.')
       const lines = (buffer + value).split('\n')
       buffer = lines.pop()
+      const elapsed = performance.now() - start
       for (const line of lines) {
         if (!line.trim()) continue
         const event = JSON.parse(line)
         if (event.error) throw Error(event.error)
-        const elapsed = performance.now() - start
+        if (!Number.isInteger(event.token_id) || typeof event.text !== 'string' ||
+            ![null, 'length', 'eos'].includes(event.finish_reason)) {
+          throw Error('The engine returned an invalid token event.')
+        }
         first ??= elapsed
         count++
         update({ text: event.text, count, first, elapsed, reason: event.finish_reason })
@@ -88,6 +96,7 @@ export async function complete(options, signal, update) {
       }
     }
   } finally {
+    await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }

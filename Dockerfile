@@ -2,6 +2,7 @@ FROM node:22-slim AS ui
 WORKDIR /ui
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
+COPY benchmarks/*-m4-*.json /benchmarks/
 COPY frontend/ .
 RUN npm run build
 

@@ -258,6 +258,11 @@ async def lifespan(app):
         raise ValueError("ENGINE_MODEL must be distilgpt2 or smollm2-135m")
     scheduler = Scheduler(*loaded)
     app.state.scheduler = scheduler
+    # Swagger uses the same public surface as the running replica.
+    for route in app.routes:
+        if route.path in {"/drain", "/traces"}:
+            route.include_in_schema = not scheduler.public
+    app.openapi_schema = None
     worker = asyncio.create_task(scheduler.run())
     try:
         yield

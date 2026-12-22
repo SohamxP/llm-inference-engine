@@ -67,14 +67,19 @@ python -m benchmarks.public /tmp/inference-sample.jsonl
 
 ## Inference Lab
 
-The Vue 3 playground uses Frappe UI for buttons, dropdowns, badges and tooltips. FastAPI serves the built app at [localhost:8000](http://localhost:8000/) alongside [Swagger](http://localhost:8000/docs). Docker builds both automatically.
+FastAPI serves the Vue 3 and Frappe UI showcase alongside Swagger. After starting the server, open a view directly.
 
-- Choose a prompt example or write your own. Adjust the token limit, temperature and seed, then select **Generate** or press Cmd/Ctrl + Enter. **Stop** cancels a running stream.
-- Output timings measure the browser request through receipt of the token events. Token throughput includes prefill. History retains the last 50 successful runs in tab memory until refresh. Select one to restore it.
-- Metrics refreshes on demand in public mode. Locally it polls every four seconds while visible. The device label comes from `GET /engine`.
-- Open **Benchmarks** to compare recorded medians. Locally, select **6×** and **Run test** to send six simultaneous requests to the current server. Compare first-token times across rows as four slots fill and become available. Browser connection limits, competing work and warm-up can affect the result. Leaving this tab cancels the test.
+| View | What to explore |
+|---|---|
+| [Playground](http://localhost:8000/#/playground) | Generate or stop a completion. Inspect browser-observed TTFT, TPOT, end-to-end latency and output rate. Run history holds the last 50 successful completions in tab memory until reload. |
+| [Performance Lab](http://localhost:8000/#/performance) | Select an experiment and workload, inspect timing boundaries and trial ranges, and download the archived observations. Local servers also support a small live burst. |
+| [Scheduler](http://localhost:8000/#/scheduler) | Step through recorded admission and cache activity, compare replica scenarios, or refresh the public aggregate snapshot. Routing scenarios are simulated. |
+| [Architecture](http://localhost:8000/#/architecture) | Follow a direct or routed request. Each stage links to its implementation and evidence. |
+| [Documentation](http://localhost:8000/#/documentation) | Open the API contract, engineering case study and reproduction instructions. |
 
-![Recorded KV latency and a live four-request browser test](docs/benchmarks.png)
+Generate also accepts Cmd/Ctrl + Enter. The public demo reserves its shared quota for individual requests. Archive exploration works when the inference API is disconnected and the static assets are available.
+
+Local release screenshots: [Performance Lab](docs/benchmarks.png) · [Scheduler](docs/scheduler.png) · [Architecture](docs/architecture.png) · [Documentation](docs/documentation.png).
 
 ## Run locally
 
@@ -108,7 +113,10 @@ Run these commands from the repository root with the virtual environment active.
 ```sh
 python -m pytest -q
 RUN_HTTP_TESTS=1 RUN_MODEL_TESTS=1 python -m pytest -q
+npm --prefix frontend run lint
+npm --prefix frontend run typecheck
 node --test frontend/tests/*.test.js
+npm --prefix frontend run build
 ```
 
 The first command runs offline with a randomly initialized tiny GPT-2 and simulated requests. [CI](.github/workflows/checks.yml) builds the frontend and also runs the loopback tests that use simulated model outputs. The second adds DistilGPT2 and real HTTP connections. The Node tests check error messages and stream parsing without a browser. For a quick end-to-end check, append `tests/test_http.py::test_live_server` to the second command. It compares eight concurrent streams with a single-request reference, checks token counts in Prometheus and verifies that the scheduler returns to idle.

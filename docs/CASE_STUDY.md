@@ -4,6 +4,8 @@ An end-to-end serving stack built on PyTorch and Hugging Face weights—covering
 
 All measurements below come from archived raw JSON/JSONL artifacts on an Apple M4 MacBook Air (16 GB unified memory, 10-core GPU, passive cooling). See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for exact commands and backend limits.
 
+Open **Architecture** in the Playground to follow a request through a single replica or a routed cluster. Select a stage to inspect its implementation and measurements. **Scheduler** replays recorded worker turns and **Performance Lab** compares archived trials.
+
 ## System Architecture
 
 ```mermaid
@@ -69,7 +71,7 @@ Run `python -m benchmarks.plots` to regenerate all three SVGs deterministically 
 
 ## Key Engineering Lessons and Trade-offs
 
-1. **Throughput ≠ goodput:** Under Poisson arrivals on M4 MPS, completed throughput kept climbing from `11.20` to `19.50` req/s between `12` and `20` req/s, *yet* TTFT p95 jumped 4× (`186.9` → `745.6` ms at `16` req/s) and SLO goodput collapsed (`10.90` → `5.60` → `1.70` req/s). TPOT p95 stayed flat (`19.3–20.8` ms) across every rate because active concurrency stays capped at 4 slots—proving tail latency failure was queueing/admission delay, not decode slowdown.
+1. **Queueing under load.** At 12 offered requests/s, median trial goodput reached 10.90 requests/s. At 16 offered, goodput fell to 5.60 and p95 TTFT rose from 186.9 to 745.6 ms. Across the sweep, median trial p95 TPOT stayed between 19.3 and 20.8 ms. That pattern points to time spent before the first token. The client timer includes queueing, tokenization, HTTP and prefill, so this measurement alone cannot isolate queueing delay. [Raw load sweep](../benchmarks/load-m4-mps.json).
 2. **Per-token streaming overhead vs static batching:** Against Hugging Face's synchronous `model.generate()`, single-request `hf_generate` is ~1.4–1.6× faster because our engine synchronizes every token to support streaming, cancellation, and dynamic slot refilling. On `mixed_batch4` (`6:32`, `32:24`, `96:16`, `16:32`), `engine_dense` matched total throughput (`418.71` vs `427.45` out tok/s) with *lower* median per-request completion (`235.61` vs `243.74` ms) because shorter rows exit early.
 3. **Paged KV without a custom kernel:** Gathering non-contiguous blocks in pure PyTorch trades ~15% median throughput (`357.23` vs `418.71` out tok/s on `mixed_batch4`) for bounded pool allocation, prefix sharing, and copy-on-write safety. Grouping single-position GQA queries removed 1,380 redundant head expansions on SmolLM2-135M (~9.6% speedup on turnover).
 4. **Load-aware routing & safe failover:** Using `max(inflight, active + queued)` prevents double counting router-dispatched requests while immediately steering around direct contention observed via `/health`. Bounding retries strictly *before* the first streamed token prevents duplicate output tokens during mid-stream crashes.
