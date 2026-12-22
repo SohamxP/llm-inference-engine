@@ -19,6 +19,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run lint
+      - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend run build
       - run: node --test frontend/tests/*.test.js
       - uses: actions/setup-python@v5
