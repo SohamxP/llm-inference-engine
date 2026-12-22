@@ -1,52 +1,12 @@
 <script setup>
 import { computed, onUnmounted, ref } from 'vue'
 import { Button, Badge } from 'frappe-ui'
-import { ChartNoAxesColumn, Radio, Play, Square } from '@lucide/vue'
+import { Radio, Play, Square } from '@lucide/vue'
+import PerformanceResults from './PerformanceResults.vue'
 import { complete } from './engine'
 
 defineProps({ online: Boolean, device: String, publicDemo: Boolean })
 
-// Recorded medians from the README. Keep historical measurements separate from live runs.
-const comparisons = [
-  {
-    name: 'KV cache',
-    labels: ['Cache off', 'Cache on'],
-    title: 'Generation time',
-    unit: 'ms',
-    values: [
-      [6, 324.32, 144.44],
-      [48, 403.04, 155.98],
-      [192, 730.4, 159.26],
-    ],
-    detail: '32 generated tokens per prompt, ten runs per mode. Lower is better.',
-  },
-  {
-    name: 'Batching',
-    labels: ['Serial', 'Batch of four'],
-    title: 'Aggregate throughput',
-    unit: 'tok/s',
-    values: [
-      ['MPS', 201, 603],
-      ['CPU', 167, 376],
-    ],
-    detail:
-      'Four simultaneous requests with different prompt lengths, six runs per mode. Higher is better.',
-  },
-  {
-    name: 'Prefix reuse',
-    labels: ['Disabled', 'Warm hit'],
-    title: 'Time to first token',
-    unit: 'ms',
-    values: [
-      [64, 7.58, 5.35],
-      [256, 17.11, 6.07],
-      [768, 42.51, 6.94],
-    ],
-    detail: 'One changing token after a shared prefix, nine runs per mode. Lower is better.',
-  },
-]
-const chart = ref(comparisons[0])
-const peak = computed(() => Math.max(...chart.value.values.flatMap((row) => row.slice(1))))
 const sizes = [1, 2, 4, 6]
 const size = ref(4)
 const rows = ref([])
@@ -102,35 +62,7 @@ async function burst() {
 </script>
 <template>
   <div class="bench">
-    <section class="panel">
-      <div class="row">
-        <h2><ChartNoAxesColumn />Recorded results</h2>
-        <Badge label="Apple M4" />
-      </div>
-      <div class="choices">
-        <button
-          v-for="item in comparisons"
-          :key="item.name"
-          :aria-pressed="chart.name === item.name"
-          @click="chart = item"
-        >
-          {{ item.name }}
-        </button>
-      </div>
-      <h3>{{ chart.title }}</h3>
-      <small>Median · {{ chart.name === 'Batching' ? 'CPU and MPS' : 'MPS' }} · DistilGPT2</small>
-      <div class="legend">
-        <span v-for="label in chart.labels" :key="label">{{ label }}</span>
-      </div>
-      <div v-for="row in chart.values" :key="row[0]" class="comparison">
-        <b>{{ row[0] }}{{ typeof row[0] === 'number' ? ' tokens' : '' }}</b>
-        <div v-for="(value, i) in row.slice(1)" :key="i" class="barline">
-          <div><div :style="{ width: (100 * value) / peak + '%' }" /></div>
-          <span>{{ value }} {{ chart.unit }}</span>
-        </div>
-      </div>
-      <small>{{ chart.detail }} Timings exclude HTTP.</small>
-    </section>
+    <PerformanceResults />
     <section v-if="publicDemo" class="panel">
       <h2><Radio />Live load test</h2>
       <p class="note">
@@ -204,6 +136,7 @@ async function burst() {
 .bench {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 22px;
   padding-bottom: 40px;
   font-variant-numeric: tabular-nums;
@@ -234,52 +167,6 @@ h3 {
   font-weight: 600;
   line-height: 30px;
   margin-right: auto;
-}
-.legend,
-.barline,
-.legend span {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 12px;
-}
-.legend {
-  margin: 22px 0;
-  gap: 20px;
-}
-.legend span:before {
-  content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-}
-.legend span:before,
-.barline > div > div {
-  background: var(--ink-gray-4);
-}
-.legend span + span:before,
-.barline + .barline > div > div {
-  background: var(--blue);
-}
-.comparison {
-  font-size: 13px;
-  margin: 19px 0;
-}
-.barline {
-  margin-top: 5px;
-}
-.barline > div {
-  flex: 1;
-  background: var(--surface-gray-2);
-}
-.barline > div,
-.barline > div > div {
-  height: 10px;
-  border-radius: 4px;
-}
-.barline span {
-  text-align: right;
-  width: 88px;
 }
 .summary {
   background: var(--surface-gray-1);

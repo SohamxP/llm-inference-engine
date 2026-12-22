@@ -20,5 +20,4 @@ frontend/src/*
 !frontend/src/*.css
 !benchmarks/
 benchmarks/*
-!benchmarks/admission-m4-mps.json
-!benchmarks/paged-sharing-m4-mps.json
+!benchmarks/*-m4-*.json

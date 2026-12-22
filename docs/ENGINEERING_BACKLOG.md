@@ -86,7 +86,7 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 - [x] 1. Product design and frontend foundation. On `feat/engineering-showcase`, retained Vue 3, Frappe UI, Inter, the Frappe Tailwind preset and Vue Router. Hash routes work with the existing static mount. Documentation and the request lifecycle overview are readable when the inference API is disconnected, with external references linked separately.
 - [x] 2. Interactive playground. Verified the streaming lifecycle, stopping, client metric boundaries and tab-local history against the generation API.
 - [x] 3. Scheduler visualizer. Replay archived admission turns and allocator snapshots, explore simulated routing failures, and refresh public aggregate telemetry.
-- [ ] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
+- [x] 4. Performance Lab. Drive comparisons and selectors from archived artifacts and identify unmatched workloads.
 - [ ] 5. Architecture Explorer and case study. Connect the interactive serving path to source, evidence and reproducibility instructions.
 - [ ] 6. Release audit. Check accessibility, interaction states, regressions, evidence, deployment compatibility and screenshots.
 
@@ -96,4 +96,6 @@ The [paired 2-replica CPU benchmark](../benchmarks/routing-m4-cpu.json) (76/76 g
 
 **Milestone 3 evidence.** The scheduler view loads both archived MPS artifacts on demand. The admission replay covers four policies, four trials and all 44 request records in each trial. It labels turn work and final outcomes separately. The allocator shows physical occupancy before and after divergent writes. Router incidents are local illustrations. The refresh control reuses the existing public engine, health and cache reads. Production build and five frontend tests passed. A Chrome check exercised turn stepping, policy/trial/request selection, a cancelled request, allocator modes, routing and a fixture-backed snapshot at desktop/tablet/mobile widths. No production resources were used.
 
-**Next task.** After milestone 3 commit confirmation, build Performance Lab selectors and charts from the committed raw benchmark artifacts, including negative results and timing boundaries.
+**Milestone 4 evidence.** Nine on-demand JSON assets match their committed archives byte for byte. The lab shows cache trials, policy completion counts and latency, dense/paged churn on CPU and MPS, GQA, reference generation, load/sustained distributions and routing. Prefix TTFT and historical batch throughput have README summaries only. Production build and all 14 frontend tests passed, including checks against archived reference medians and sweep goodput. Chrome exercised selectors and checked layouts at 320, 768 and 1280 px. No inference benchmarks were rerun.
+
+**Next task.** After milestone 4 commit confirmation, build the Architecture Explorer and connect serving trade-offs to source, benchmarks, case study and reproduction steps.
