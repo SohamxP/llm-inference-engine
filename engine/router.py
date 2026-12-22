@@ -336,7 +336,7 @@ def create_router_app(
             "inflight": sum(r.inflight for r in router.replicas),
         }
 
-    @app.get("/replicas")
+    @app.get("/replicas", include_in_schema=not public_demo)
     async def replicas():
         if router.public:
             raise HTTPException(404, "Not found")
@@ -345,7 +345,7 @@ def create_router_app(
             "replicas": [r.as_dict() for r in router.replicas],
         }
 
-    @app.post("/replicas/{replica_id}/drain")
+    @app.post("/replicas/{replica_id}/drain", include_in_schema=not public_demo)
     async def drain_replica(replica_id: str):
         if router.public:
             raise HTTPException(404, "Not found")
@@ -392,7 +392,7 @@ def create_router_app(
         data = generate_latest(router.metrics.registry)
         return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST})
 
-    @app.get("/traces")
+    @app.get("/traces", include_in_schema=not public_demo)
     async def traces(trace_id: str | None = None, limit: int = 100):
         if router.public:
             raise HTTPException(404, "Not found")

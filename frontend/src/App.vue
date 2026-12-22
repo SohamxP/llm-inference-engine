@@ -41,9 +41,11 @@ const Architecture = defineAsyncComponent(() => import('./Architecture.vue'))
 const Scheduler = defineAsyncComponent(() => import('./Scheduler.vue'))
 const router = useRouter()
 const route = useRoute()
-const page = computed(() => route.name)
+const page = computed(() => String(route.name))
+const mainContent = ref(/** @type {HTMLElement | null} */ (null))
 const { server, online, refresh } = useEngine(page)
 const { resolvedColorScheme, toggleColorScheme } = useColorScheme()
+/** @type {Array<[string, string, typeof Activity]>} */
 const sections = [
   ['playground', 'Playground', SquareTerminal],
   ['performance', 'Performance Lab', ChartNoAxesColumn],
@@ -70,6 +72,7 @@ const examples = [
   ['Technology', 'The invention of the internet changed'],
 ]
 const prompt = ref(examples[0][1])
+/** @type {{ max_new_tokens: number, temperature: number, seed: number | '' }} */
 const defaults = { max_new_tokens: 32, temperature: 0.8, seed: 42 }
 const settings = ref({ ...defaults })
 const ranges = [
@@ -125,8 +128,8 @@ const valid = computed(
     Number.isInteger(settings.value.max_new_tokens) &&
     (settings.value.seed === '' ||
       (Number.isInteger(settings.value.seed) &&
-        settings.value.seed >= 0 &&
-        settings.value.seed < 2 ** 32)),
+        Number(settings.value.seed) >= 0 &&
+        Number(settings.value.seed) < 2 ** 32)),
 )
 const slow = ref(false)
 let controller
@@ -225,7 +228,7 @@ const metrics = computed(() => {
 </script>
 
 <template>
-  <a class="skip" href="#main-content" @click.prevent="$refs.main.focus()">Skip to content</a>
+  <a class="skip" href="#main-content" @click.prevent="mainContent?.focus()">Skip to content</a>
   <header>
     <div class="wrap bar">
       <RouterLink class="brand" :to="{ name: 'playground' }"><img src="/mark.svg" alt="" width="28" height="28">Inference Lab</RouterLink>
@@ -242,7 +245,7 @@ const metrics = computed(() => {
       </RouterLink>
     </nav>
   </header>
-  <main ref="main" id="main-content" tabindex="-1" class="wrap">
+  <main ref="mainContent" id="main-content" tabindex="-1" class="wrap">
     <div class="intro"><h1>{{ title }}</h1><p>{{ descriptions[page] }}</p></div>
     <nav v-if="['playground', 'history', 'metrics'].includes(page)" class="secondary" aria-label="Playground views">
       <RouterLink :to="{ name: 'playground' }">Generate</RouterLink>
@@ -279,14 +282,14 @@ const metrics = computed(() => {
         />
         <div class="row bottom">
           <small>{{ Array.from(prompt).length }} / 4096 characters</small>
-          <Button v-if="busy" variant="solid" theme="red" class="go" @click="controller.abort()"
+          <Button v-if="busy" variant="solid" theme="gray" class="go" @click="controller.abort()"
             ><template #prefix><Square fill="currentColor" /></template>Stop</Button
           >
           <Button
             v-else
             aria-label="Generate"
             variant="solid"
-            theme="blue"
+            theme="gray"
             class="go"
             :disabled="!valid || !prompt.trim() || online !== true"
             @click="run"

@@ -124,8 +124,8 @@ th { color: var(--dim); font-weight: 500; }
 .track i, .pages i { flex: 1; min-width: 0; background: var(--surface-gray-3); height: 20px; }
 .track .current { border-bottom: 4px solid var(--ink-gray-9); }
 .swatch { display: inline-block; width: 8px; height: 8px; }
-.track .prefill, .swatch.prefill, .pages .occupied { background: var(--ink-blue-3); }
-.track .decode, .swatch.decode { background: var(--ink-green-3); }
+.track .prefill, .swatch.prefill, .pages .occupied { background: var(--ink-blue-7); }
+.track .decode, .swatch.decode { background: var(--ink-green-7); }
 dl div { display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 5px 0; }
 @media (max-width: 760px) { .scheduler { grid-template-columns: minmax(0, 1fr); } }
 </style>

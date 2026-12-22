@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Select, Button } from 'frappe-ui'
 import { experiments, median } from './performance'
 
+/** @type {Record<string, string>} */
 const assets = import.meta.glob('../../benchmarks/{cache,admission,paged,paged-gqa,reference,load,load-sustained,routing}-m4-*.json', { eager: true, query: '?url', import: 'default' })
 const experiment = ref(experiments[0][0])
 const selection = ref('')

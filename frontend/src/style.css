@@ -2,7 +2,7 @@
   font-family: InterVar, Inter, system-ui, sans-serif;
   --line: var(--outline-gray-1);
   --dim: var(--ink-gray-6);
-  --blue: var(--ink-blue-3);
+  --blue: var(--ink-blue-8);
   color: var(--ink-gray-9);
   background: var(--surface-gray-1);
 }
@@ -20,7 +20,7 @@ header { border-bottom: 1px solid var(--line); }
 .brand { gap: 9px; font-size: 19px; font-weight: 650; letter-spacing: -.04em; }
 .connection { margin-left: auto; gap: 7px; color: var(--dim); font-size: 13px; }
 .connection i { background: var(--ink-gray-4); width: 7px; height: 7px; border-radius: 50%; }
-.connection i.up { background: var(--ink-green-3); }
+.connection i.up { background: var(--ink-green-7); }
 svg.lucide { width: 16px; height: 16px; flex: none; }
 .primary { gap: 24px; }
 .primary a { gap: 7px; padding: 12px 2px; border-bottom: 2px solid transparent; font-size: 14px; font-weight: 550; color: var(--dim); }
@@ -71,7 +71,7 @@ input[type='range'] { display: block; width: 100%; margin: 12px 0 4px; accent-co
 .ends { display: flex; }
 .seed { margin: 8px 0; }
 .seed input { min-width: 0; flex: 1; }
-.error { color: var(--ink-red-3); font-size: 14px; }
+.error { color: var(--ink-red-7); font-size: 14px; }
 .overview .empty { min-height: 160px; }
 .run, .resource { width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); padding-block: 14px; }
 .run b { display: block; overflow-wrap: anywhere; }

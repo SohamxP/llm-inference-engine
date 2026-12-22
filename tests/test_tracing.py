@@ -143,6 +143,10 @@ def test_admin_and_trace_endpoints_disabled_in_public_demo(monkeypatch):
                     assert (await client.post(f"{router_url}/replicas/replica-0/drain")).status_code == 404
                     assert (await client.get(f"{router_url}/traces")).status_code == 404
                     assert (await client.get(f"{router_url}/replicas")).status_code == 404
+                    for base in (router_url, replica_url):
+                        paths = (await client.get(f"{base}/openapi.json")).json()["paths"]
+                        assert "/generate" in paths
+                        assert not {"/traces", "/drain", "/replicas", "/replicas/{replica_id}/drain"} & paths.keys()
                     # Public health endpoint remains available.
                     assert (await client.get(f"{replica_url}/health")).status_code == 200
                     assert (await client.get(f"{router_url}/health")).status_code == 200

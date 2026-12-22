@@ -95,7 +95,7 @@ async function burst() {
         <Button v-if="running" theme="gray" variant="solid" @click="controller.abort()"
           ><template #prefix><Square /></template>Stop</Button
         >
-        <Button v-else theme="blue" variant="solid" :disabled="!online" @click="burst"
+        <Button v-else theme="gray" variant="solid" :disabled="!online" @click="burst"
           ><template #prefix><Play /></template>Run test</Button
         >
       </div>
@@ -197,7 +197,7 @@ h3 {
   text-align: right;
 }
 .success {
-  color: var(--ink-green-3);
+  color: var(--ink-green-7);
 }
 .note {
   margin-top: 18px;

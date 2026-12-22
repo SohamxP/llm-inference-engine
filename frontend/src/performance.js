@@ -85,6 +85,7 @@ function routing(d) {
     groups(d.stages, s => s.policy, s => s.summary[key].p95)))
 }
 
+/** @type {Array<[string, string, (report: any) => ReturnType<typeof view>[]]>} */
 export const experiments = [
   ['KV caching', 'cache-m4-mps', cache],
   ['Batching and admission', 'admission-m4-mps', admission],
